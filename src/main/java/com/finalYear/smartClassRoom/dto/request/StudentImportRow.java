@@ -5,20 +5,28 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Data
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
 public class StudentImportRow {
-    private String rollNumber;
-    private String admissionNumber;
+    private int rowNumber;
     private String firstName;
     private String lastName;
+    private String email;
+    private String rollNumber;
+    private String phone;
     private String department;
-    private String branch;
-    private String year;
-    private int semester;
-    private String section;
+    private String semester;
     private String dateOfBirth; // dd-MM-yyyy
-    private String officialEmail;
+    private String guardianName;
+    private String guardianPhone;
+    private String address;
+
+    private boolean valid;
+    @Builder.Default
+    private List<String> validationErrors = new ArrayList<>();
 }
