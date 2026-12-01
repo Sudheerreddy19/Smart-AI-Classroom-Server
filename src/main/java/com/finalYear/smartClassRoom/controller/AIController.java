@@ -32,16 +32,17 @@ public class AIController {
 
     // ── Simple chat endpoint (POST /api/ai/chat) ──────────────────────────────
     @PostMapping("/chat")
-    public ResponseEntity<Map<String, Object>> chat(@RequestBody Map<String, String> body) {
-        String question = body.getOrDefault("question", body.getOrDefault("prompt", ""));
+    public ResponseEntity<Map<String, Object>> chat(@RequestBody Map<String, Object> body) {
+        Object rawQuestion = body.containsKey("question") ? body.get("question") : body.get("prompt");
+        String question = rawQuestion != null ? String.valueOf(rawQuestion) : "";
         if (question.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Question is required"));
         }
 
         Long userId = resolveCurrentUserId();
-        String userKey = "user_" + userId;
+        String userKey = (userId != null) ? "user_" + userId : "kiosk_anonymous";
 
-        // Per-user rate limiting to protect free-tier quotas
+        // Per-user / kiosk rate limiting to protect free-tier quotas
         if (!rateLimiterService.tryAcquire(userKey)) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
                     "error", "Too Many Requests",
@@ -54,16 +55,43 @@ public class AIController {
         AIQueryRequest request = new AIQueryRequest();
         request.setPrompt(question);
         request.setQueryType(com.finalYear.smartClassRoom.entity.AIQuery.QueryType.GENERAL);
-        if (body.containsKey("sessionId")) {
+        if (userId != null && body.containsKey("sessionId")) {
             try {
                 request.setSessionId(Long.parseLong(String.valueOf(body.get("sessionId"))));
             } catch (Exception ignored) {}
         }
 
-        AIQueryResponse response = aiService.processQuery(userId, request);
+        // Accept bounded conversational history for kiosk / client multi-turn follow-ups
+        Object rawHistory = body.get("history");
+        if (rawHistory instanceof java.util.List<?> rawList && !rawList.isEmpty()) {
+            java.util.List<Map<String, String>> sanitized = new java.util.ArrayList<>();
+            int start = Math.max(0, rawList.size() - 6);
+            for (int i = start; i < rawList.size(); i++) {
+                if (rawList.get(i) instanceof Map<?, ?> turnMap) {
+                    Object rObj = turnMap.get("role");
+                    Object tObj = turnMap.containsKey("text") ? turnMap.get("text") : turnMap.get("content");
+                    String roleStr = rObj != null ? String.valueOf(rObj).trim().toLowerCase() : "user";
+                    String safeRole = ("assistant".equals(roleStr) || "jarvis".equals(roleStr) || "model".equals(roleStr))
+                            ? "assistant"
+                            : "user";
+                    String textStr = tObj != null ? String.valueOf(tObj).trim() : "";
+                    if (!textStr.isBlank()) {
+                        sanitized.add(Map.of("role", safeRole, "text",
+                                textStr.length() > 600 ? textStr.substring(0, 600) : textStr));
+                    }
+                }
+            }
+            if (!sanitized.isEmpty()) {
+                request.setConversationHistory(sanitized);
+            }
+        }
+
+        AIQueryResponse response = (userId != null)
+                ? aiService.processQuery(userId, request)
+                : aiService.processAnonymousChat(request);
         return ResponseEntity.ok(Map.of(
                 "answer", response.getResponse(),
-                "sessionId", response.getSessionId() != null ? response.getSessionId() : 1L,
+                "sessionId", response.getSessionId() != null ? response.getSessionId() : 0L,
                 "queryId", response.getId() != null ? response.getId() : System.currentTimeMillis(),
                 "provider", aiModelProvider.getProviderName(),
                 "remainingRequests", rateLimiterService.getRemainingRequests(userKey)
@@ -78,7 +106,7 @@ public class AIController {
                 : "Hello! In 5 words, confirm you are operational.";
 
         Long userId = resolveCurrentUserId();
-        String userKey = "test_" + userId;
+        String userKey = (userId != null) ? "test_" + userId : "test_anonymous";
 
         if (!rateLimiterService.tryAcquire(userKey)) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
@@ -104,7 +132,7 @@ public class AIController {
     @GetMapping("/provider-status")
     public ResponseEntity<Map<String, Object>> getProviderStatus() {
         Long userId = resolveCurrentUserId();
-        String userKey = "user_" + userId;
+        String userKey = (userId != null) ? "user_" + userId : "user_anonymous";
 
         return ResponseEntity.ok(Map.of(
                 "provider", aiModelProvider.getProviderName(),
@@ -162,6 +190,6 @@ public class AIController {
                 return user.getId();
             }
         } catch (Exception ignored) {}
-        return 27L; // default fallback ID
+        return null;
     }
 }

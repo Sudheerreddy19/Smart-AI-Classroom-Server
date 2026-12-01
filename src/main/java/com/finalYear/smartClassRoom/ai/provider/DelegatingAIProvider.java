@@ -1,6 +1,7 @@
 package com.finalYear.smartClassRoom.ai.provider;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
@@ -11,18 +12,30 @@ import org.springframework.stereotype.Service;
 public class DelegatingAIProvider implements AIModelProvider {
 
     private final String configuredProvider;
+    private final GroqModelProvider groqProvider;
     private final GeminiModelProvider geminiProvider;
     private final OllamaModelProvider ollamaProvider;
 
+    @Autowired
     public DelegatingAIProvider(
-            @Value("${app.ai.provider:gemini}") String configuredProvider,
+            @Value("${app.ai.provider:groq}") String configuredProvider,
+            GroqModelProvider groqProvider,
             GeminiModelProvider geminiProvider,
             OllamaModelProvider ollamaProvider
     ) {
-        this.configuredProvider = configuredProvider;
+        this.configuredProvider = configuredProvider != null ? configuredProvider.trim() : "groq";
+        this.groqProvider = groqProvider;
         this.geminiProvider = geminiProvider;
         this.ollamaProvider = ollamaProvider;
         log.info("Initialized DelegatingAIProvider. Active default provider: {}", this.configuredProvider);
+    }
+
+    public DelegatingAIProvider(
+            String configuredProvider,
+            GeminiModelProvider geminiProvider,
+            OllamaModelProvider ollamaProvider
+    ) {
+        this(configuredProvider, null, geminiProvider, ollamaProvider);
     }
 
     @Override
@@ -31,47 +44,47 @@ public class DelegatingAIProvider implements AIModelProvider {
     }
 
     /**
-     * Delegates multi-turn generation to Gemini or Ollama.
+     * Delegates multi-turn generation strictly to the configured provider (Groq by default).
+     * Never silently substitutes Gemini or another cloud provider when Groq is configured.
      */
     public String generateResponseWithHistory(String systemPrompt, String userPrompt, java.util.List<java.util.Map<String, String>> history) {
         if ("ollama".equalsIgnoreCase(configuredProvider)) {
             String ollamaResponse = ollamaProvider.generateResponse(systemPrompt, userPrompt);
-            if (ollamaResponse != null && !ollamaResponse.isBlank()
-                    && !ollamaResponse.startsWith("Unable to reach local Ollama")) {
+            if (ollamaResponse != null && !ollamaResponse.isBlank()) {
                 return ollamaResponse;
             }
-            log.warn("Ollama unavailable, falling back to Gemini cloud model");
-            return geminiProvider.generateResponseWithHistory(systemPrompt, userPrompt, history);
-        } else {
-            // Default: Gemini Cloud Provider with multi-turn support
-            String geminiResponse = geminiProvider.generateResponseWithHistory(systemPrompt, userPrompt, history);
-            if (geminiResponse.startsWith("Unable to reach the AI cloud service") && ollamaProvider.isAvailable()) {
-                log.info("Gemini cloud unreachable, falling back to local Ollama");
-                String fallback = ollamaProvider.generateResponse(systemPrompt, userPrompt);
-                if (fallback != null && !fallback.isBlank()) {
-                    return fallback;
-                }
-            }
-            return geminiResponse;
+            return "AI service is currently unavailable. Please try again.";
         }
+
+        if ("gemini".equalsIgnoreCase(configuredProvider)) {
+            return geminiProvider.generateResponseWithHistory(systemPrompt, userPrompt, history);
+        }
+
+        // Default & mandated provider: Groq Cloud API (never substitute Gemini)
+        if (groqProvider == null) {
+            return "AI service is currently unavailable. Groq provider is not initialized.";
+        }
+        return groqProvider.generateResponseWithHistory(systemPrompt, userPrompt, history);
     }
 
     @Override
     public String getProviderName() {
-        return "ollama".equalsIgnoreCase(configuredProvider) ? "Ollama" : "Google Gemini";
+        if ("ollama".equalsIgnoreCase(configuredProvider)) return "Ollama";
+        if ("gemini".equalsIgnoreCase(configuredProvider)) return "Google Gemini";
+        return groqProvider != null ? groqProvider.getProviderName() : "Groq";
     }
 
     @Override
     public String getModelName() {
-        return "ollama".equalsIgnoreCase(configuredProvider)
-                ? ollamaProvider.getModelName()
-                : geminiProvider.getModelName();
+        if ("ollama".equalsIgnoreCase(configuredProvider)) return ollamaProvider.getModelName();
+        if ("gemini".equalsIgnoreCase(configuredProvider)) return geminiProvider.getModelName();
+        return groqProvider != null ? groqProvider.getModelName() : "openai/gpt-oss-20b";
     }
 
     @Override
     public boolean isAvailable() {
-        return "ollama".equalsIgnoreCase(configuredProvider)
-                ? ollamaProvider.isAvailable()
-                : geminiProvider.isAvailable();
+        if ("ollama".equalsIgnoreCase(configuredProvider)) return ollamaProvider.isAvailable();
+        if ("gemini".equalsIgnoreCase(configuredProvider)) return geminiProvider.isAvailable();
+        return groqProvider != null && groqProvider.isAvailable();
     }
 }

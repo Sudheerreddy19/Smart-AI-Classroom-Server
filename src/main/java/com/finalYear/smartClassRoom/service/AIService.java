@@ -11,6 +11,8 @@ public interface AIService {
     AIQueryResponse processQuery(Long userId,
                                  AIQueryRequest request);
 
+    AIQueryResponse processAnonymousChat(AIQueryRequest request);
+
     AISessionResponse getSession(Long sessionId);
 
     Page<AISessionResponse> getUserSessions(Long userId,

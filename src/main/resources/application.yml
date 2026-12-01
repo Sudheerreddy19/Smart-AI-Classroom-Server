@@ -78,7 +78,14 @@ app:
     refresh-token-expiration: 604800000
 
   ai:
-    provider: ${AI_PROVIDER:gemini}
+    provider: ${AI_PROVIDER:groq}
+    groq:
+      api-key: ${GROQ_API_KEY:${JARVIS_AI_API_KEY:}}
+      model: ${GROQ_MODEL:openai/gpt-oss-20b}
+      timeout-seconds: ${GROQ_TIMEOUT:30}
+      temperature: ${GROQ_TEMPERATURE:0.7}
+      max-retries: 2
+      backoff-ms: 1000
     gemini:
       api-key: ${GEMINI_API_KEY:}
       model: ${GEMINI_MODEL:gemini-3.8-flash}

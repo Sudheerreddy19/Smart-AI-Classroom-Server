@@ -4,6 +4,9 @@ import com.finalYear.smartClassRoom.entity.AIQuery;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
+import java.util.List;
+import java.util.Map;
+
 @Data
 public class AIQueryRequest {
 
@@ -20,4 +23,6 @@ public class AIQueryRequest {
 
 
     private String sessionTitle;
+
+    private List<Map<String, String>> conversationHistory;
 }

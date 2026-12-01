@@ -176,6 +176,8 @@ public class SecurityConfig {
                     .hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER")
                 .requestMatchers(HttpMethod.POST, "/api/attendance/mark")
                     .hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER")
+                .requestMatchers(HttpMethod.PUT, "/api/attendance/**")
+                    .hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER")
                 .requestMatchers(HttpMethod.DELETE, "/api/attendance/**")
                     .hasAnyRole("SUPER_ADMIN", "ADMIN")
 

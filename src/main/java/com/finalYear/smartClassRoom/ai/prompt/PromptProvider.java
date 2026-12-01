@@ -46,6 +46,10 @@ public class PromptProvider {
         6. On the next question, answer that question directly.
         """;
 
+        if (role == null) {
+            return basePrompt;
+        }
+
         return switch (role) {
 
             case STUDENT -> """

@@ -58,11 +58,17 @@ public class AIServiceImpl implements AIService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", userId));
 
-        // Resolve or create a session
-        AISession session = (request.getSessionId() != null)
-                ? aiSessionRepository.findById(request.getSessionId())
-                        .orElse(newSession(user, request.getSessionTitle()))
-                : newSession(user, request.getSessionTitle());
+        // Resolve or create a session owned by the authenticated user
+        AISession session = null;
+        if (request.getSessionId() != null) {
+            AISession existing = aiSessionRepository.findById(request.getSessionId()).orElse(null);
+            if (existing != null && existing.getUser() != null && existing.getUser().getId().equals(userId)) {
+                session = existing;
+            }
+        }
+        if (session == null) {
+            session = newSession(user, request.getSessionTitle());
+        }
 
         // Retrieve previous conversation turns from session for multi-turn contextual memory
         java.util.List<java.util.Map<String, String>> conversationHistory = new java.util.ArrayList<>();
@@ -123,6 +129,44 @@ public class AIServiceImpl implements AIService {
                 userId, agentResp.getAgentName(), agentResp.isOllamaGenerated());
 
         return toQueryResponse(query, session.getId());
+    }
+
+    @Override
+    public AIQueryResponse processAnonymousChat(AIQueryRequest request) {
+        String prompt = request.getPrompt() != null ? request.getPrompt().trim() : "";
+
+        AgentRequest agentReq = AgentRequest.builder()
+                .userId(null)
+                .role(null)
+                .prompt(prompt)
+                .classroomId(1L)
+                .subjectContext(request.getSubjectContext())
+                .conversationHistory(request.getConversationHistory())
+                .build();
+
+        AgentResponse agentResp = orchestrator.route(agentReq);
+        String answer = agentResp != null && agentResp.getAnswer() != null
+                ? agentResp.getAnswer()
+                : "";
+
+        log.info("Anonymous kiosk AI query processed: agent={} ollamaGenerated={}",
+                agentResp != null ? agentResp.getAgentName() : "none",
+                agentResp != null && agentResp.isOllamaGenerated());
+
+        return AIQueryResponse.builder()
+                .id(null)
+                .sessionId(null)
+                .prompt(prompt)
+                .response(answer)
+                .queryType(request.getQueryType() != null
+                        ? request.getQueryType()
+                        : AIQuery.QueryType.GENERAL)
+                .subjectContext(request.getSubjectContext())
+                .tokensUsed(agentResp != null && agentResp.getTokensUsed() > 0
+                        ? agentResp.getTokensUsed()
+                        : answer.length() / 4)
+                .createdAt(LocalDateTime.now())
+                .build();
     }
 
     // ── Session retrieval ─────────────────────────────────────────────────────

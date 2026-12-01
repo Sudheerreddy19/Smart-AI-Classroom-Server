@@ -32,6 +32,11 @@ public class AIOrchestrator {
             request.getUserId(), role, prompt.substring(0, Math.min(50, prompt.length())));
 
         // ── Role-specific routing ──────────────────────────────────────────────
+        if (role == null) {
+            // Anonymous kiosk callers only get general Q&A and public curriculum context (RAG "ALL").
+            return chatAgent.handle(request);
+        }
+
         if (role == User.Role.STUDENT) {
             // Students only get subject explanations, personal data, timetable, and sensor telemetry; control requests are RBAC-rejected
             if (isAttendanceQuery(prompt))  return attendanceAgent.handle(request);

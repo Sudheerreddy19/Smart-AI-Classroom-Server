@@ -42,6 +42,7 @@ public class AttendanceController {
 
 
     @PutMapping("/session/{sessionId}/close")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'HOD', 'TEACHER')")
     public ResponseEntity<AttendanceSessionResponse> closeSession(
             @PathVariable Long sessionId) {
 
