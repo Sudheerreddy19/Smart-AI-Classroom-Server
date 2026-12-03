@@ -74,5 +74,18 @@ public class AgentResponse {
         private String url;
         private String thumbnail;
         private String duration;
+        private String videoId;
+        private String channelTitle;
+        private Long channelSubscriberCount;
+        private Long viewCount;
+        private Long likeCount;
+        private Boolean embeddable;
+
+        public VideoRecommendation(String title, String url, String thumbnail, String duration) {
+            this.title = title;
+            this.url = url;
+            this.thumbnail = thumbnail;
+            this.duration = duration;
+        }
     }
 }
