@@ -73,9 +73,16 @@ public class VideoAgent extends BaseAgent {
             request.getPrompt()
         );
         if (ollama != null) answer = ollama + "\n\nRecommended videos:";
+        StringBuilder fullAnswer = new StringBuilder(answer);
+        for (AgentResponse.VideoRecommendation v : videos) {
+            if (v.getUrl() != null && !v.getUrl().isBlank()) {
+                fullAnswer.append("\n\n**").append(v.getTitle() != null ? v.getTitle() : "Educational Video").append("**\n")
+                          .append("[Open on YouTube](").append(v.getUrl()).append(")");
+            }
+        }
 
         return AgentResponse.builder()
-            .answer(answer).agentName(agentName())
+            .answer(fullAnswer.toString()).agentName(agentName())
             .intent("VISUAL_LEARNING")
             .ollamaGenerated(ollama != null)
             .videos(videos)
