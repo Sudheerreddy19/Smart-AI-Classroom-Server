@@ -51,7 +51,22 @@ public class ChatAgent extends BaseAgent {
                 : callAI(effectiveSystemPrompt, request.getPrompt());
 
         if (response != null && !response.isBlank()) {
-            return AgentResponse.ollama(response, agentName());
+            String lowerPrompt = request.getPrompt() != null ? request.getPrompt().toLowerCase() : "";
+            boolean isFollowUp = request.getConversationHistory() != null
+                    && !request.getConversationHistory().isEmpty()
+                    && (lowerPrompt.contains("simpler") || lowerPrompt.contains("another example")
+                        || lowerPrompt.contains("explain more") || lowerPrompt.contains("continue"));
+            boolean isEducational = lowerPrompt.contains("explain") || lowerPrompt.contains("what is")
+                    || lowerPrompt.contains("how does") || lowerPrompt.contains("teach")
+                    || lowerPrompt.contains("example") || lowerPrompt.contains("define");
+
+            return AgentResponse.builder()
+                    .answer(response)
+                    .agentName(agentName())
+                    .ollamaGenerated(true)
+                    .intent(isFollowUp ? "FOLLOW_UP" : "GENERAL_KNOWLEDGE")
+                    .suggestVideo(isEducational)
+                    .build();
         }
 
         return AgentResponse.text(

@@ -3,15 +3,29 @@ package com.finalYear.smartClassRoom.ai.orchestrator;
 import com.finalYear.smartClassRoom.ai.agent.*;
 import com.finalYear.smartClassRoom.ai.model.AgentRequest;
 import com.finalYear.smartClassRoom.ai.model.AgentResponse;
+import com.finalYear.smartClassRoom.ai.provider.DelegatingAIProvider;
 import com.finalYear.smartClassRoom.entity.User;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class AIOrchestrator {
+
+    private static final Set<String> VALID_INTENTS = Set.of(
+        "GENERAL_KNOWLEDGE",
+        "CLASSROOM_CONTEXT",
+        "ATTENDANCE_INFORMATION",
+        "ENVIRONMENT_INFORMATION",
+        "VISUAL_LEARNING",
+        "DEVICE_CONTROL",
+        "FOLLOW_UP"
+    );
 
     private final ChatAgent          chatAgent;
     private final AttendanceAgent    attendanceAgent;
@@ -24,8 +38,11 @@ public class AIOrchestrator {
     private final VideoAgent         videoAgent;
     private final QuizAgent          quizAgent;
 
+    @Autowired(required = false)
+    private DelegatingAIProvider aiProvider;
+
     public AgentResponse route(AgentRequest request) {
-        String prompt    = request.getPrompt().toLowerCase();
+        String prompt    = request.getPrompt() != null ? request.getPrompt().toLowerCase() : "";
         User.Role role   = request.getRole();
 
         log.info("Orchestrator routing: userId={} role={} prompt={}...",
@@ -34,33 +51,111 @@ public class AIOrchestrator {
         // ── Role-specific routing ──────────────────────────────────────────────
         if (role == null) {
             // Anonymous kiosk callers only get general Q&A and public curriculum context (RAG "ALL").
-            return chatAgent.handle(request);
+            AgentResponse res = chatAgent.handle(request);
+            res.setIntent("GENERAL_KNOWLEDGE");
+            return res;
         }
 
+        String intent = classifyIntent(request, prompt);
+        AgentResponse response;
+
         if (role == User.Role.STUDENT) {
-            // Students only get subject explanations, personal data, timetable, and sensor telemetry; control requests are RBAC-rejected
-            if (isAttendanceQuery(prompt))  return attendanceAgent.handle(request);
-            if (isMarksQuery(prompt))       return marksAgent.handle(request);
-            if (isTimetableQuery(prompt))   return timetableAgent.handle(request);
-            if (isDeviceQuery(prompt))      return deviceAgent.handle(request);
-            if (isQuizRequest(prompt))      return quizAgent.handle(request);
-            if (isVideoRequest(prompt))     return videoAgent.handle(request);
-            return chatAgent.handle(request);   // subject explanations via provider
+            if ("ATTENDANCE_INFORMATION".equals(intent) || isAttendanceQuery(prompt)) {
+                response = attendanceAgent.handle(request);
+                response.setIntent("ATTENDANCE_INFORMATION");
+            } else if (isMarksQuery(prompt)) {
+                response = marksAgent.handle(request);
+            } else if ("ENVIRONMENT_INFORMATION".equals(intent) || "DEVICE_CONTROL".equals(intent) || isDeviceQuery(prompt)) {
+                response = deviceAgent.handle(request);
+                response.setIntent("DEVICE_CONTROL".equals(intent) ? "DEVICE_CONTROL" : "ENVIRONMENT_INFORMATION");
+            } else if ("VISUAL_LEARNING".equals(intent) || isVideoRequest(prompt)) {
+                response = videoAgent.handle(request);
+                response.setIntent("VISUAL_LEARNING");
+            } else if (isTimetableQuery(prompt)) {
+                response = timetableAgent.handle(request);
+                response.setIntent("CLASSROOM_CONTEXT");
+            } else if (isQuizRequest(prompt)) {
+                response = quizAgent.handle(request);
+            } else {
+                response = chatAgent.handle(request);
+                if ("FOLLOW_UP".equals(intent)) response.setIntent("FOLLOW_UP");
+            }
+            return response;
         }
 
         // ── Staff routing (ADMIN, HOD, TEACHER, SUPER_ADMIN) ──────────────────
-        if (isAttendanceQuery(prompt))      return attendanceAgent.handle(request);
-        if (isMarksQuery(prompt))           return marksAgent.handle(request);
-        if (isTimetableQuery(prompt))       return timetableAgent.handle(request);
-        if (isStudentQuery(prompt))         return studentAgent.handle(request);
-        if (isTeacherQuery(prompt))         return teacherAgent.handle(request);
-        if (isDeviceQuery(prompt))          return deviceAgent.handle(request);
-        if (isReportRequest(prompt))        return reportAgent.handle(request);
-        if (isQuizRequest(prompt))          return quizAgent.handle(request);
-        if (isVideoRequest(prompt))         return videoAgent.handle(request);
+        if ("ATTENDANCE_INFORMATION".equals(intent) || isAttendanceQuery(prompt)) {
+            response = attendanceAgent.handle(request);
+            response.setIntent("ATTENDANCE_INFORMATION");
+        } else if (isMarksQuery(prompt)) {
+            response = marksAgent.handle(request);
+        } else if (isTimetableQuery(prompt)) {
+            response = timetableAgent.handle(request);
+            response.setIntent("CLASSROOM_CONTEXT");
+        } else if (isStudentQuery(prompt)) {
+            response = studentAgent.handle(request);
+            response.setIntent("CLASSROOM_CONTEXT");
+        } else if (isTeacherQuery(prompt)) {
+            response = teacherAgent.handle(request);
+            response.setIntent("CLASSROOM_CONTEXT");
+        } else if ("ENVIRONMENT_INFORMATION".equals(intent) || "DEVICE_CONTROL".equals(intent) || isDeviceQuery(prompt)) {
+            response = deviceAgent.handle(request);
+            response.setIntent("DEVICE_CONTROL".equals(intent) ? "DEVICE_CONTROL" : "ENVIRONMENT_INFORMATION");
+        } else if ("CLASSROOM_CONTEXT".equals(intent) || isReportRequest(prompt)) {
+            response = reportAgent.handle(request);
+            response.setIntent("CLASSROOM_CONTEXT");
+        } else if (isQuizRequest(prompt)) {
+            response = quizAgent.handle(request);
+        } else if ("VISUAL_LEARNING".equals(intent) || isVideoRequest(prompt)) {
+            response = videoAgent.handle(request);
+            response.setIntent("VISUAL_LEARNING");
+        } else {
+            response = chatAgent.handle(request);
+            if ("FOLLOW_UP".equals(intent)) response.setIntent("FOLLOW_UP");
+        }
+        return response;
+    }
 
-        // Default: general AI chat via provider
-        return chatAgent.handle(request);
+    private String classifyIntent(AgentRequest request, String lowerPrompt) {
+        if (isVideoRequest(lowerPrompt)) return "VISUAL_LEARNING";
+        if (isAttendanceQuery(lowerPrompt)) return "ATTENDANCE_INFORMATION";
+        if (lowerPrompt.contains("turn on") || lowerPrompt.contains("turn off")
+                || lowerPrompt.contains("switch on") || lowerPrompt.contains("switch off")) {
+            return "DEVICE_CONTROL";
+        }
+        if (lowerPrompt.contains("temperature") || lowerPrompt.contains("humidity")
+                || lowerPrompt.contains("air quality") || lowerPrompt.contains("gas")) {
+            return "ENVIRONMENT_INFORMATION";
+        }
+        if (lowerPrompt.contains("classroom summary") || lowerPrompt.contains("happening in the classroom")) {
+            return "CLASSROOM_CONTEXT";
+        }
+        if (request.getConversationHistory() != null && !request.getConversationHistory().isEmpty()
+                && (lowerPrompt.contains("explain that again") || lowerPrompt.contains("another example")
+                    || lowerPrompt.contains("continue") || lowerPrompt.contains("simpler"))) {
+            return "FOLLOW_UP";
+        }
+
+        if (aiProvider != null && lowerPrompt.split("\\s+").length >= 3) {
+            try {
+                String raw = aiProvider.generateResponse(
+                    "Classify the user's classroom request into exactly ONE of these labels: "
+                    + "GENERAL_KNOWLEDGE, CLASSROOM_CONTEXT, ATTENDANCE_INFORMATION, "
+                    + "ENVIRONMENT_INFORMATION, VISUAL_LEARNING, DEVICE_CONTROL, FOLLOW_UP. "
+                    + "Reply with ONLY the label.",
+                    request.getPrompt()
+                );
+                if (raw != null) {
+                    String candidate = raw.trim().toUpperCase().replaceAll("[^A-Z_]", "");
+                    if (VALID_INTENTS.contains(candidate)) {
+                        return candidate;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("LLM intent classification fallback: {}", e.getMessage());
+            }
+        }
+        return "GENERAL_KNOWLEDGE";
     }
 
     // ── Intent detection helpers ───────────────────────────────────────────────

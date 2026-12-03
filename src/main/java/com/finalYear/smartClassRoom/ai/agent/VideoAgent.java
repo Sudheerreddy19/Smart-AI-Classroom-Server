@@ -2,6 +2,8 @@ package com.finalYear.smartClassRoom.ai.agent;
 
 import com.finalYear.smartClassRoom.ai.model.AgentRequest;
 import com.finalYear.smartClassRoom.ai.model.AgentResponse;
+import com.finalYear.smartClassRoom.ai.service.YouTubeSearchService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -13,6 +15,9 @@ import java.util.Map;
  */
 @Component
 public class VideoAgent extends BaseAgent {
+
+    @Autowired(required = false)
+    private YouTubeSearchService youTubeSearchService;
 
     // Curated video recommendations per subject
     private static final Map<String, List<AgentResponse.VideoRecommendation>> VIDEO_DB = Map.of(
@@ -41,19 +46,28 @@ public class VideoAgent extends BaseAgent {
     @Override
     public AgentResponse handle(AgentRequest request) {
         String subject = extractSubject(request.getPrompt());
-        List<AgentResponse.VideoRecommendation> videos = VIDEO_DB.getOrDefault(
-            subject.toLowerCase(),
-            List.of(
-                new AgentResponse.VideoRecommendation(
-                    "CS50 - Introduction to Computer Science",
-                    "https://www.youtube.com/watch?v=8mAITcNt710", "", "2:00:00"
-                )
-            )
-        );
+        List<AgentResponse.VideoRecommendation> liveVideos = youTubeSearchService != null
+                ? youTubeSearchService.searchEducationalVideos(request.getPrompt(), 3)
+                : List.of();
 
-        String answer = "Here are recommended videos for learning " + subject + ":";
+        boolean usedLiveSearch = !liveVideos.isEmpty();
+        List<AgentResponse.VideoRecommendation> videos = usedLiveSearch
+                ? liveVideos
+                : VIDEO_DB.getOrDefault(
+                    subject.toLowerCase(),
+                    List.of(
+                        new AgentResponse.VideoRecommendation(
+                            "CS50 - Introduction to Computer Science",
+                            "https://www.youtube.com/watch?v=8mAITcNt710", "", "2:00:00"
+                        )
+                    )
+                );
 
-        // Also try Ollama for a personalised recommendation message
+        String answer = usedLiveSearch
+                ? "Here are educational videos I found for you:"
+                : "Here are recommended videos for learning " + subject + ":";
+
+        // Also try AI provider for a personalised recommendation message
         String ollama = callOllama(
             "You are a learning resource advisor. Suggest what to focus on when studying " + subject + ". Be brief (2-3 sentences).",
             request.getPrompt()
@@ -62,8 +76,10 @@ public class VideoAgent extends BaseAgent {
 
         return AgentResponse.builder()
             .answer(answer).agentName(agentName())
+            .intent("VISUAL_LEARNING")
             .ollamaGenerated(ollama != null)
             .videos(videos)
+            .data(Map.of("videoSource", usedLiveSearch ? "YOUTUBE_API" : "FALLBACK_DB"))
             .followUpQuestions(List.of(
                 "Explain " + subject + " in detail",
                 "Generate a quiz on " + subject,
