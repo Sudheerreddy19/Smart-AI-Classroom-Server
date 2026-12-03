@@ -50,7 +50,12 @@ public class AIOrchestrator {
 
         // ── Role-specific routing ──────────────────────────────────────────────
         if (role == null) {
-            // Anonymous kiosk callers only get general Q&A and public curriculum context (RAG "ALL").
+            // Anonymous kiosk callers get general Q&A, public curriculum context, and educational videos.
+            if (isVideoRequest(prompt)) {
+                AgentResponse res = videoAgent.handle(request);
+                res.setIntent("VISUAL_LEARNING");
+                return res;
+            }
             AgentResponse res = chatAgent.handle(request);
             res.setIntent("GENERAL_KNOWLEDGE");
             return res;
