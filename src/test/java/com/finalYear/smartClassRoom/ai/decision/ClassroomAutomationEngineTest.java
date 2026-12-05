@@ -369,6 +369,86 @@ public class ClassroomAutomationEngineTest {
         assertFalse(fanResult.executed());
     }
 
+    @Test
+    @DisplayName("S13: PIR transitions trigger immediate camera check without turning devices OFF immediately")
+    void s13_pirTransitions_triggerImmediateCameraCheck() {
+        java.util.concurrent.atomic.AtomicInteger camCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        engine.setCameraPresenceProvider(id -> {
+            camCalls.incrementAndGet();
+            return new ClassroomAutomationEngine.CameraPresenceResult(
+                    true, false, false, false, 0.0, BASE.plusSeconds(1));
+        });
+
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+
+        assertEquals(1, camCalls.get());
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+
+        Instant t2 = BASE.plusSeconds(2);
+        engine.setClock(Clock.fixed(t2, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, t2));
+        assertEquals(2, camCalls.get());
+        assertEquals("OCCUPIED", engine.getOccupancyStatus(1L));
+    }
+
+    @Test
+    @DisplayName("S14: Duplicate empty camera timestamp ignored; two distinct fresh observations permit VACANT")
+    void s14_twoDistinctFreshEmptyObservationsRequired() {
+        engine.setRequiredEmptyObservations(2);
+        java.util.concurrent.atomic.AtomicReference<Instant> camTs =
+                new java.util.concurrent.atomic.AtomicReference<>(BASE.plusSeconds(65));
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.0, camTs.get()));
+
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+
+        Instant t65 = BASE.plusSeconds(65);
+        engine.setClock(Clock.fixed(t65, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+
+        // Same timestamp again -> duplicate ignored
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+
+        // Second distinct fresh timestamp -> VACANT
+        Instant t70 = BASE.plusSeconds(70);
+        camTs.set(t70);
+        engine.setClock(Clock.fixed(t70, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t70));
+        assertEquals("VACANT", engine.getOccupancyStatus(1L));
+    }
+
+    @Test
+    @DisplayName("S15: Camera human presence or camera unavailable keeps devices ON")
+    void s15_cameraHumanOrUnavailable_keepsDevicesOn() {
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, true, false, false, 0.85, BASE.plusSeconds(65)));
+
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+
+        Instant t65 = BASE.plusSeconds(65);
+        engine.setClock(Clock.fixed(t65, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("OCCUPIED_CAMERA_UNKNOWN", engine.getOccupancyStatus(1L));
+
+        // Now camera disconnects after another countdown -> UNKNOWN_CAMERA
+        engine.setCameraPresenceProvider(id -> ClassroomAutomationEngine.CameraPresenceResult.unavailable());
+        Instant t130 = BASE.plusSeconds(130);
+        engine.setClock(Clock.fixed(t130, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t130));
+        assertEquals("UNKNOWN_CAMERA", engine.getOccupancyStatus(1L));
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private EnvironmentData makeData(double temp, double ldr, boolean motion, Instant at) {

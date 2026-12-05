@@ -50,11 +50,22 @@ public class AIOrchestrator {
 
         // ── Role-specific routing ──────────────────────────────────────────────
         if (role == null) {
-            // Anonymous kiosk callers get general Q&A, public curriculum context, and educational videos.
+            // Anonymous kiosk callers get general Q&A, educational videos, and restricted classroom device/sensor control.
             if (isVideoRequest(prompt)) {
                 AgentResponse res = videoAgent.handle(request);
                 res.setIntent("VISUAL_LEARNING");
                 return res;
+            }
+            if (isDeviceQuery(prompt) && !isStudentQuery(prompt) && !isAttendanceQuery(prompt) && !isReportRequest(prompt)) {
+                AgentResponse res = deviceAgent.handle(request);
+                if (res != null) {
+                    res.setIntent(prompt.contains("turn on") || prompt.contains("turn off")
+                            || prompt.contains("switch on") || prompt.contains("switch off")
+                            || prompt.contains("light on") || prompt.contains("light off")
+                            || prompt.contains("fan on") || prompt.contains("fan off")
+                            ? "DEVICE_CONTROL" : "ENVIRONMENT_INFORMATION");
+                    return res;
+                }
             }
             AgentResponse res = chatAgent.handle(request);
             res.setIntent("GENERAL_KNOWLEDGE");

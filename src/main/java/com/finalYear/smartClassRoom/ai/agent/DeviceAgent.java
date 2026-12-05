@@ -21,6 +21,12 @@ public class DeviceAgent extends BaseAgent {
     private final ClassroomToolsService toolsService;
     private final UserRepository userRepository;
 
+    private static final Map<Long, Map<String, Object>> LATEST_COMMANDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static Map<String, Object> getLatestCommand(Long classroomId) {
+        return classroomId != null ? LATEST_COMMANDS.get(classroomId) : null;
+    }
+
     @Override
     public AgentResponse handle(AgentRequest request) {
         String prompt = request.getPrompt().toLowerCase(Locale.ROOT);
@@ -73,6 +79,17 @@ public class DeviceAgent extends BaseAgent {
             }
 
             if ("SUCCESS".equals(result.get("status"))) {
+                Long cid = classroomId != null ? classroomId : 1L;
+                LATEST_COMMANDS.put(cid, Map.of(
+                        "commandId", "cmd-" + System.currentTimeMillis(),
+                        "classroomId", cid,
+                        "originalSpeech", request.getPrompt() != null ? request.getPrompt() : "",
+                        "device", target,
+                        "action", action,
+                        "authorization", "APPROVED",
+                        "executionStatus", "ACCEPTED",
+                        "timestamp", java.time.Instant.now().toString()
+                ));
                 return AgentResponse.builder()
                         .answer((String) result.get("message"))
                         .agentName(agentName())
