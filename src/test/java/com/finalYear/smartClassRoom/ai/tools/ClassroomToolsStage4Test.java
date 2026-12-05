@@ -491,6 +491,41 @@ public class ClassroomToolsStage4Test {
         assertNotNull(response);
         assertTrue(response.getAnswer().contains("Are you sure you want to turn OFF PROJECTOR"));
         assertTrue(response.getAnswer().contains("Please reply with 'Confirm' to execute"));
+
+        // Replying "Confirm" executes the pending projector command
+        when(deviceRepository.findByClassroom(classroom101)).thenReturn(List.of());
+        when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(null);
+        AgentResponse confirmedResp = deviceAgent.handle(AgentRequest.builder()
+                .userId(10L)
+                .role(User.Role.TEACHER)
+                .prompt("Confirm")
+                .classroomId(1L)
+                .build());
+        assertNotNull(confirmedResp);
+        assertTrue(confirmedResp.getAnswer().contains("Successfully turned OFF PROJECTOR"));
+    }
+
+    @Test
+    @DisplayName("DeviceAgent executes kiosk light/fan voice commands immediately and records latestCommand")
+    void testDeviceAgent_KioskImmediateExecutionAndLatestCommand() {
+        when(classroomRepository.findById(1L)).thenReturn(Optional.of(classroom101));
+        when(deviceRepository.findByClassroom(classroom101)).thenReturn(List.of());
+        when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(null);
+
+        AgentResponse response = deviceAgent.handle(AgentRequest.builder()
+                .userId(null)
+                .role(null)
+                .prompt("Turn on lights and fans")
+                .classroomId(1L)
+                .build());
+
+        assertNotNull(response);
+        assertTrue(response.getAnswer().contains("Successfully turned ON ALL"));
+        Map<String, Object> latest = DeviceAgent.getLatestCommand(1L);
+        assertNotNull(latest);
+        assertEquals("ALL", latest.get("device"));
+        assertEquals("ON", latest.get("action"));
+        assertEquals("Turn on lights and fans", latest.get("originalSpeech"));
     }
 
     private Timetable.DayOfWeek mapCurrentDayOfWeek() {

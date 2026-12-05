@@ -24,9 +24,20 @@ public class DeviceOverrideServiceImpl implements DeviceOverrideService {
     @Transactional(readOnly = true)
     public Optional<DeviceOverride> getActiveOverride(Classroom classroom, String deviceType) {
         if (classroom == null || deviceType == null) return Optional.empty();
+        LocalDateTime now = LocalDateTime.now();
         List<DeviceOverride> active = deviceOverrideRepository.findActiveOverrides(
-                classroom, deviceType.toUpperCase(), LocalDateTime.now());
-        return active.isEmpty() ? Optional.empty() : Optional.of(active.get(0));
+                classroom, deviceType.toUpperCase(), now);
+        if (!active.isEmpty()) {
+            return Optional.of(active.get(0));
+        }
+        String norm = deviceType.toUpperCase();
+        if ("FAN".equals(norm) || "LIGHT".equals(norm) || "PROJECTOR".equals(norm)) {
+            List<DeviceOverride> allOverrides = deviceOverrideRepository.findActiveOverrides(classroom, "ALL", now);
+            if (!allOverrides.isEmpty()) {
+                return Optional.of(allOverrides.get(0));
+            }
+        }
+        return Optional.empty();
     }
 
     @Override
@@ -41,13 +52,18 @@ public class DeviceOverrideServiceImpl implements DeviceOverrideService {
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime expiresAt = now.plusMinutes(durationMinutes > 0 ? durationMinutes : 60);
+        String normalizedType = deviceType.toUpperCase();
 
-        // Deactivate any previous active overrides for this device type in this classroom
-        List<DeviceOverride> existing = deviceOverrideRepository.findActiveOverrides(
-                classroom, deviceType.toUpperCase(), now);
-        for (DeviceOverride o : existing) {
-            o.setActive(false);
-            deviceOverrideRepository.save(o);
+        // Deactivate any previous active overrides for this device type (and child targets when setting ALL)
+        List<String> typesToClear = "ALL".equals(normalizedType) || "POWER".equals(normalizedType)
+                ? List.of("ALL", "POWER", "FAN", "LIGHT", "PROJECTOR")
+                : List.of(normalizedType);
+        for (String t : typesToClear) {
+            List<DeviceOverride> existing = deviceOverrideRepository.findActiveOverrides(classroom, t, now);
+            for (DeviceOverride o : existing) {
+                o.setActive(false);
+                deviceOverrideRepository.save(o);
+            }
         }
 
         DeviceOverride override = DeviceOverride.builder()

@@ -22,19 +22,42 @@ public class DeviceAgent extends BaseAgent {
     private final UserRepository userRepository;
 
     private static final Map<Long, Map<String, Object>> LATEST_COMMANDS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, PendingCommand> PENDING_CONFIRMATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record PendingCommand(Long classroomId, String target, String action) {}
 
     public static Map<String, Object> getLatestCommand(Long classroomId) {
         return classroomId != null ? LATEST_COMMANDS.get(classroomId) : null;
     }
 
+    public boolean hasPendingConfirmation(Long userId, Long classroomId) {
+        return PENDING_CONFIRMATIONS.containsKey(pendingKey(userId, classroomId));
+    }
+
+    private String pendingKey(Long userId, Long classroomId) {
+        return (userId != null ? "u_" + userId : "kiosk") + ":" + (classroomId != null ? classroomId : 1L);
+    }
+
     @Override
     public AgentResponse handle(AgentRequest request) {
-        String prompt = request.getPrompt().toLowerCase(Locale.ROOT);
+        String prompt = request.getPrompt() != null ? request.getPrompt().toLowerCase(Locale.ROOT).trim() : "";
         User.Role role = request.getRole();
         Long classroomId = request.getClassroomId();
+        String pKey = pendingKey(request.getUserId(), classroomId);
 
-        // 1. Control Action Intent (turn on/off, switch on/off, power)
-        if (isControlIntent(prompt)) {
+        if (isCancelReply(prompt)) {
+            PENDING_CONFIRMATIONS.remove(pKey);
+            return AgentResponse.builder()
+                    .answer("Command cancelled.")
+                    .agentName(agentName())
+                    .build();
+        }
+
+        // Follow-up confirmation reply ("Confirm", "Yes", "Proceed")
+        PendingCommand pending = isConfirmationReply(prompt) ? PENDING_CONFIRMATIONS.remove(pKey) : null;
+
+        // 1. Control Action Intent (turn on/off, switch on/off, power, or confirmed pending command)
+        if (pending != null || isControlIntent(prompt)) {
             // RBAC Check for Students
             if (role == User.Role.STUDENT) {
                 return AgentResponse.builder()
@@ -51,13 +74,21 @@ public class DeviceAgent extends BaseAgent {
                 user = User.builder().email("staff@smartclass.edu").role(role != null ? role : User.Role.TEACHER).build();
             }
 
-            String target = extractTarget(prompt);
-            String action = prompt.contains("on") ? "ON" : "OFF";
-            boolean isConfirmed = prompt.contains("confirm") || prompt.contains("proceed") || prompt.contains("yes");
+            String target = pending != null ? pending.target() : extractTarget(prompt);
+            String action = pending != null ? pending.action() : extractAction(prompt);
+            Long effectiveClassroomId = pending != null ? pending.classroomId() : classroomId;
 
-            Map<String, Object> result = toolsService.executeDeviceControl(classroomId, target, action, isConfirmed, user);
+            // Kiosk voice commands (role == null) and everyday light/fan commands execute immediately;
+            // authenticated staff projector commands preserve confirmation prompt unless confirmed.
+            boolean explicitConfirm = pending != null
+                    || hasWord(prompt, "confirm") || hasWord(prompt, "proceed") || hasWord(prompt, "yes");
+            boolean isConfirmed = (role == null) || !"PROJECTOR".equals(target) || explicitConfirm;
+
+            Map<String, Object> result = toolsService.executeDeviceControl(
+                    effectiveClassroomId, target, action, isConfirmed, user);
 
             if ("CONFIRMATION_REQUIRED".equals(result.get("status"))) {
+                PENDING_CONFIRMATIONS.put(pKey, new PendingCommand(effectiveClassroomId, target, action));
                 @SuppressWarnings("unchecked")
                 List<String> warnings = (List<String>) result.get("safetyWarnings");
                 StringBuilder sb = new StringBuilder();
@@ -79,7 +110,7 @@ public class DeviceAgent extends BaseAgent {
             }
 
             if ("SUCCESS".equals(result.get("status"))) {
-                Long cid = classroomId != null ? classroomId : 1L;
+                Long cid = effectiveClassroomId != null ? effectiveClassroomId : 1L;
                 LATEST_COMMANDS.put(cid, Map.of(
                         "commandId", "cmd-" + System.currentTimeMillis(),
                         "classroomId", cid,
@@ -165,10 +196,40 @@ public class DeviceAgent extends BaseAgent {
     }
 
     private boolean isControlIntent(String p) {
-        return p.contains("turn on") || p.contains("turn off")
+        if (p.contains("turn on") || p.contains("turn off")
                 || p.contains("switch on") || p.contains("switch off")
                 || p.contains("power on") || p.contains("power off")
-                || p.contains("shut down") || p.contains("start projector");
+                || p.contains("shut down") || p.contains("start projector")) {
+            return true;
+        }
+        boolean hasDevice = p.contains("light") || p.contains("fan") || p.contains("projector") || p.contains("devices");
+        boolean hasVerb = p.contains("turn") || p.contains("switch") || p.contains("power");
+        if (hasDevice && hasVerb && (hasWord(p, "on") || hasWord(p, "off"))) {
+            return true;
+        }
+        boolean isQuestion = p.startsWith("is ") || p.startsWith("are ") || p.startsWith("what")
+                || p.startsWith("why") || p.startsWith("how") || p.contains("status") || p.contains("?");
+        return !isQuestion && hasDevice && (hasWord(p, "on") || hasWord(p, "off"));
+    }
+
+    private boolean isConfirmationReply(String p) {
+        return hasWord(p, "confirm") || hasWord(p, "yes") || hasWord(p, "proceed");
+    }
+
+    private boolean isCancelReply(String p) {
+        return p.equals("cancel") || p.equals("cancel command") || p.equals("no");
+    }
+
+    private boolean hasWord(String text, String word) {
+        return java.util.regex.Pattern.compile("\\b" + java.util.regex.Pattern.quote(word) + "\\b")
+                .matcher(text)
+                .find();
+    }
+
+    private String extractAction(String p) {
+        if (hasWord(p, "off") || p.contains("shut down")) return "OFF";
+        if (hasWord(p, "on") || p.contains("start")) return "ON";
+        return "OFF";
     }
 
     private boolean isSensorQuery(String p) {
@@ -179,9 +240,13 @@ public class DeviceAgent extends BaseAgent {
     }
 
     private String extractTarget(String p) {
-        if (p.contains("light")) return "LIGHT";
-        if (p.contains("fan")) return "FAN";
-        if (p.contains("projector")) return "PROJECTOR";
+        boolean hasLight = p.contains("light");
+        boolean hasFan = p.contains("fan");
+        boolean hasProjector = p.contains("projector");
+        if ((hasLight && hasFan) || hasWord(p, "all") || p.contains("everything")) return "ALL";
+        if (hasLight) return "LIGHT";
+        if (hasFan) return "FAN";
+        if (hasProjector) return "PROJECTOR";
         return "ALL";
     }
 

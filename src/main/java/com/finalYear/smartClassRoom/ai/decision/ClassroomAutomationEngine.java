@@ -73,6 +73,7 @@ public class ClassroomAutomationEngine {
         int consecutiveEmptyObservations = 0;
         Instant lastEmptyObservationTimestamp = null;
         boolean lastMotionState = true;
+        CameraPresenceResult lastCameraResult = CameraPresenceResult.unavailable();
 
         OccupancyTracker() {}
     }
@@ -160,6 +161,11 @@ public class ClassroomAutomationEngine {
         return Math.max(0L, remaining);
     }
 
+    public CameraPresenceResult getLastCameraPresence(Long classroomId) {
+        OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
+        return tracker != null ? tracker.lastCameraResult : CameraPresenceResult.unavailable();
+    }
+
     // ── Primary evaluation entry point ────────────────────────────────────────
 
     /**
@@ -238,7 +244,8 @@ public class ClassroomAutomationEngine {
         if (motionDetected) {
             if (!tracker.lastMotionState) {
                 // PIR LOW -> HIGH transition: trigger immediate camera check (telemetry & visibility)
-                cameraPresenceProvider.checkPresence(classroomId);
+                CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
+                tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
             }
             tracker.lastMotionState = true;
             // Motion detected → classroom is OCCUPIED; reset any countdown
@@ -275,7 +282,8 @@ public class ClassroomAutomationEngine {
                 tracker.vacancyStarted = now;
                 tracker.consecutiveEmptyObservations = 0;
                 tracker.lastEmptyObservationTimestamp = null;
-                cameraPresenceProvider.checkPresence(classroomId);
+                CameraPresenceResult camCheck = cameraPresenceProvider.checkPresence(classroomId);
+                tracker.lastCameraResult = camCheck != null ? camCheck : CameraPresenceResult.unavailable();
                 log.info("Classroom {} — no motion, starting {}-second vacancy countdown.",
                         classroom.getRoomNumber(), vacancyTimeoutSeconds);
                 auditLogService.log("PIR_COUNTDOWN_START", "Classroom", classroomId,
@@ -307,6 +315,7 @@ public class ClassroomAutomationEngine {
                     ));
                 } else {
                     CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
+                    tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
                     boolean fresh = cam != null && cam.cameraConnected() && cam.timestamp() != null
                             && Math.abs(Duration.between(cam.timestamp(), now).getSeconds()) <= cameraFreshnessSeconds;
                     if (!fresh) {
@@ -397,6 +406,32 @@ public class ClassroomAutomationEngine {
     private AutomationDecisionResult evaluateFanPolicy(
             Classroom classroom, EnvironmentData data, Instant now, Map<String, Object> snapshot) {
 
+        String currentFanState = normalizeState(data.getFanStatus());
+
+        // Check durable teacher override first so manual control works even if temp sensor is unavailable
+        Optional<DeviceOverride> overrideOpt = deviceOverrideService.getActiveOverride(classroom, "FAN");
+        if (overrideOpt.isPresent()) {
+            DeviceOverride override = overrideOpt.get();
+            String forcedState = normalizeState(override.getForcedState());
+            if (!forcedState.equalsIgnoreCase(data.getFanStatus())) {
+                data.setFanStatus(forcedState);
+                environmentDataRepository.save(data);
+            }
+            return new AutomationDecisionResult(
+                    "TEMPERATURE_FAN_CONTROL",
+                    "FAN",
+                    forcedState,
+                    AutomationDecisionStatus.NO_ACTION_REQUIRED,
+                    currentFanState,
+                    forcedState,
+                    String.format("Durable teacher override active: FAN forced %s until %s by %s (%s)",
+                            forcedState, override.getExpiresAt(), override.getSetBy(), override.getReason()),
+                    snapshot,
+                    LocalDateTime.now(clock),
+                    false
+            );
+        }
+
         Double temp = data.getTemperature();
 
         if (temp == null || temp < -10.0 || temp > 60.0) {
@@ -408,28 +443,6 @@ public class ClassroomAutomationEngine {
                     data.getFanStatus(),
                     data.getFanStatus(),
                     "Temperature reading is missing or out of plausible range (-10°C to 60°C)",
-                    snapshot,
-                    LocalDateTime.now(clock),
-                    false
-            );
-        }
-
-        String currentFanState = normalizeState(data.getFanStatus());
-
-        // Check durable teacher override
-        Optional<DeviceOverride> overrideOpt = deviceOverrideService.getActiveOverride(classroom, "FAN");
-        if (overrideOpt.isPresent()) {
-            DeviceOverride override = overrideOpt.get();
-            String forcedState = override.getForcedState();
-            return new AutomationDecisionResult(
-                    "TEMPERATURE_FAN_CONTROL",
-                    "FAN",
-                    forcedState,
-                    AutomationDecisionStatus.NO_ACTION_REQUIRED,
-                    currentFanState,
-                    forcedState,
-                    String.format("Durable teacher override active: FAN forced %s until %s by %s (%s)",
-                            forcedState, override.getExpiresAt(), override.getSetBy(), override.getReason()),
                     snapshot,
                     LocalDateTime.now(clock),
                     false
@@ -531,7 +544,11 @@ public class ClassroomAutomationEngine {
         Optional<DeviceOverride> overrideOpt = deviceOverrideService.getActiveOverride(classroom, "LIGHT");
         if (overrideOpt.isPresent()) {
             DeviceOverride override = overrideOpt.get();
-            String forcedState = override.getForcedState();
+            String forcedState = normalizeState(override.getForcedState());
+            if (!forcedState.equalsIgnoreCase(data.getLightStatus())) {
+                data.setLightStatus(forcedState);
+                environmentDataRepository.save(data);
+            }
             return new AutomationDecisionResult(
                     "LIGHT_INTENSITY_CONTROL",
                     "LIGHT",

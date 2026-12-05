@@ -56,13 +56,13 @@ public class AIOrchestrator {
                 res.setIntent("VISUAL_LEARNING");
                 return res;
             }
-            if (isDeviceQuery(prompt) && !isStudentQuery(prompt) && !isAttendanceQuery(prompt) && !isReportRequest(prompt)) {
+            if ((isDeviceQuery(prompt) || deviceAgent.hasPendingConfirmation(request.getUserId(), request.getClassroomId()))
+                    && !isStudentQuery(prompt) && !isAttendanceQuery(prompt) && !isReportRequest(prompt)) {
                 AgentResponse res = deviceAgent.handle(request);
                 if (res != null) {
-                    res.setIntent(prompt.contains("turn on") || prompt.contains("turn off")
-                            || prompt.contains("switch on") || prompt.contains("switch off")
-                            || prompt.contains("light on") || prompt.contains("light off")
-                            || prompt.contains("fan on") || prompt.contains("fan off")
+                    boolean hasControlData = res.getData() instanceof java.util.Map<?, ?> m
+                            && (m.containsKey("commandId") || "CONFIRMATION_REQUIRED".equals(m.get("status")));
+                    res.setIntent(hasControlData || isControlPhrase(prompt)
                             ? "DEVICE_CONTROL" : "ENVIRONMENT_INFORMATION");
                     return res;
                 }
@@ -135,8 +135,8 @@ public class AIOrchestrator {
     private String classifyIntent(AgentRequest request, String lowerPrompt) {
         if (isVideoRequest(lowerPrompt)) return "VISUAL_LEARNING";
         if (isAttendanceQuery(lowerPrompt)) return "ATTENDANCE_INFORMATION";
-        if (lowerPrompt.contains("turn on") || lowerPrompt.contains("turn off")
-                || lowerPrompt.contains("switch on") || lowerPrompt.contains("switch off")) {
+        if (isControlPhrase(lowerPrompt)
+                || deviceAgent.hasPendingConfirmation(request.getUserId(), request.getClassroomId())) {
             return "DEVICE_CONTROL";
         }
         if (lowerPrompt.contains("temperature") || lowerPrompt.contains("humidity")
@@ -180,6 +180,23 @@ public class AIOrchestrator {
     private boolean isTimetableQuery(String p)    { return p.contains("timetable") || p.contains("schedule") || p.contains("class today") || p.contains("when is"); }
     private boolean isStudentQuery(String p)      { return p.contains("student") || p.contains("enroll") || p.contains("at risk") || p.contains("weak student"); }
     private boolean isTeacherQuery(String p)      { return p.contains("teacher") || p.contains("faculty") || p.contains("who teaches"); }
+    private boolean isControlPhrase(String p) {
+        if (p.contains("turn on") || p.contains("turn off")
+                || p.contains("switch on") || p.contains("switch off")
+                || p.contains("power on") || p.contains("power off")
+                || p.contains("shut down") || p.contains("start projector")
+                || p.contains("light on") || p.contains("light off")
+                || p.contains("lights on") || p.contains("lights off")
+                || p.contains("fan on") || p.contains("fan off")
+                || p.contains("fans on") || p.contains("fans off")) {
+            return true;
+        }
+        boolean hasDevice = p.contains("light") || p.contains("fan") || p.contains("projector");
+        boolean hasAction = p.matches(".*\\b(on|off)\\b.*");
+        boolean isQuestion = p.startsWith("is ") || p.startsWith("are ") || p.startsWith("what")
+                || p.startsWith("why") || p.startsWith("how") || p.contains("status") || p.contains("?");
+        return !isQuestion && hasDevice && hasAction;
+    }
     private boolean isDeviceQuery(String p)       {
         return p.contains("device") || p.contains("sensor") || p.contains("temperature")
             || p.contains("humidity") || p.contains("iot") || p.contains("camera")

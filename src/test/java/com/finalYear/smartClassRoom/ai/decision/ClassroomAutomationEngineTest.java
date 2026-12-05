@@ -332,6 +332,35 @@ public class ClassroomAutomationEngineTest {
         assertTrue(fanResult.reason().contains("Durable teacher override active"));
     }
 
+    @Test
+    @DisplayName("Override propagation: Active FAN/LIGHT ON overrides update EnvironmentData even when ESP32 omits actuator fields or temp is null")
+    void testOverridePropagatesToEnvironmentDataForEsp32() {
+        DeviceOverride fanOverride = DeviceOverride.builder()
+                .classroom(classroom).deviceType("FAN").forcedState("ON")
+                .setBy("staff@smartclass.edu").reason("JARVIS voice command")
+                .expiresAt(LocalDateTime.ofInstant(BASE.plusSeconds(3600), UTC))
+                .active(true).build();
+        DeviceOverride lightOverride = DeviceOverride.builder()
+                .classroom(classroom).deviceType("LIGHT").forcedState("ON")
+                .setBy("staff@smartclass.edu").reason("JARVIS voice command")
+                .expiresAt(LocalDateTime.ofInstant(BASE.plusSeconds(3600), UTC))
+                .active(true).build();
+
+        when(deviceOverrideService.getActiveOverride(classroom, "FAN")).thenReturn(Optional.of(fanOverride));
+        when(deviceOverrideService.getActiveOverride(classroom, "LIGHT")).thenReturn(Optional.of(lightOverride));
+
+        EnvironmentData espData = EnvironmentData.builder()
+                .classroom(classroom).temperature(null).lightLevel(2500.0)
+                .fanStatus(null).lightStatus(null)
+                .motionDetected(true)
+                .recordedAt(LocalDateTime.ofInstant(BASE, UTC)).build();
+
+        engine.evaluateTelemetry(classroom, espData);
+
+        assertEquals("ON", espData.getFanStatus());
+        assertEquals("ON", espData.getLightStatus());
+    }
+
     // ── Existing: Stale telemetry skips automation ────────────────────────────
     @Test
     @DisplayName("Policy 3: Stale telemetry (>10 min old) returns INSUFFICIENT_DATA")

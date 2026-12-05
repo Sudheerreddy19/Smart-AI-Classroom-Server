@@ -1,5 +1,6 @@
 package com.finalYear.smartClassRoom.controller;
 
+import com.finalYear.smartClassRoom.ai.agent.DeviceAgent;
 import com.finalYear.smartClassRoom.ai.decision.AutomationDecisionResult;
 import com.finalYear.smartClassRoom.ai.decision.ClassroomAutomationEngine;
 import com.finalYear.smartClassRoom.dto.response.EnvironmentResponse;
@@ -7,12 +8,15 @@ import com.finalYear.smartClassRoom.entity.Classroom;
 import com.finalYear.smartClassRoom.entity.EnvironmentData;
 import com.finalYear.smartClassRoom.repository.ClassroomRepository;
 import com.finalYear.smartClassRoom.repository.EnvironmentDataRepository;
+import com.finalYear.smartClassRoom.websocket.FaceAgentSessionManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @RestController
@@ -26,6 +30,9 @@ public class EnvironmentController {
     private final ClassroomRepository classroomRepository;
     private final ClassroomAutomationEngine automationEngine;
     private final com.finalYear.smartClassRoom.service.DeviceOverrideService deviceOverrideService;
+
+    @Autowired(required = false)
+    private FaceAgentSessionManager faceAgentSessionManager;
 
     /** Latest reading for every classroom */
     @GetMapping("/latest")
@@ -97,7 +104,8 @@ public class EnvironmentController {
         if (classroom == null) {
             return ResponseEntity.badRequest().body(new TelemetryIngestResponse(
                     "ERROR: No active classroom found", null, "OFF", "OFF", false,
-                    "UNKNOWN", null, "No classroom found", java.util.Collections.emptyList()));
+                    "UNKNOWN", "UNKNOWN", null, null, "UNKNOWN", "UNKNOWN", "NOT_VERIFIED",
+                    null, "No classroom found", java.util.Collections.emptyList()));
         }
 
         Double light = req.lightIntensity() != null ? req.lightIntensity() : req.lightLevel();
@@ -144,10 +152,19 @@ public class EnvironmentController {
         boolean gasEmergency = Boolean.TRUE.equals(saved.getGasLeak())
                 || (saved.getGasPpm() != null && saved.getGasPpm() > 400.0);
 
-        // Occupancy status from in-memory engine state
+        // Occupancy & camera status from in-memory engine state
         Long classroomId = classroom.getId();
         String occupancyStatus = automationEngine.getOccupancyStatus(classroomId);
         Long vacancyCountdown  = automationEngine.getVacancyCountdown(classroomId);
+        ClassroomAutomationEngine.CameraPresenceResult cam = automationEngine.getLastCameraPresence(classroomId);
+        String cameraStatus = (cam != null && cam.cameraConnected())
+                ? "ONLINE"
+                : (faceAgentSessionManager != null ? faceAgentSessionManager.getCameraStatus() : "UNKNOWN");
+        String humanPresent = (cam != null && cam.cameraConnected())
+                ? (cam.humanPresent() ? "HUMAN_DETECTED" : "EMPTY")
+                : "UNKNOWN";
+        String identityStatus = (cam != null && cam.knownPersonDetected()) ? "VERIFIED" : "NOT_VERIFIED";
+        Map<String, Object> latestCommand = DeviceAgent.getLatestCommand(classroomId);
 
         // Latest decision summary for ESP32 serial monitor logging
         String decisionSummary = decisions.isEmpty() ? "No decisions" :
@@ -160,7 +177,13 @@ public class EnvironmentController {
                 activeLight,
                 gasEmergency,
                 occupancyStatus,
+                occupancyStatus,
                 vacancyCountdown,
+                vacancyCountdown,
+                cameraStatus,
+                humanPresent,
+                identityStatus,
+                latestCommand,
                 decisionSummary,
                 decisions
         ));
@@ -283,7 +306,13 @@ public class EnvironmentController {
             String lightStatus,             // "ON" or "OFF" → sets light relay on ESP32
             boolean gasEmergency,           // true if gas leak detected
             String occupancyStatus,         // "OCCUPIED", "COUNTDOWN", or "VACANT"
+            String occupancyState,          // alias consumed by ESP32 firmware
             Long vacancyCountdownSeconds,   // seconds remaining before VACANT (null if not in countdown)
+            Long countdownSeconds,          // alias consumed by ESP32 firmware
+            String cameraStatus,            // camera link / agent status
+            String humanPresent,            // HUMAN_DETECTED / EMPTY / UNKNOWN
+            String identityStatus,          // VERIFIED / NOT_VERIFIED
+            Map<String, Object> latestCommand, // latest executed JARVIS command for ESP32 serial monitor
             String decisionSummary,         // human-readable automation summary for ESP32 serial log
             List<AutomationDecisionResult> decisions
     ) {}
