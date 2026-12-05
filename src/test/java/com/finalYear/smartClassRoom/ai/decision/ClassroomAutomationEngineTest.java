@@ -64,6 +64,9 @@ public class ClassroomAutomationEngineTest {
                 VACANCY_TIMEOUT // vacancy timeout
         );
         engine.setClock(Clock.fixed(BASE, UTC));
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.0, BASE.plusSeconds(60)));
+        engine.setRequiredEmptyObservations(1);
         engine.resetTrackers();
 
         classroom = Classroom.builder()

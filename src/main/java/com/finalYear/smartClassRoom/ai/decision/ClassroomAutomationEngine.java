@@ -119,7 +119,7 @@ public class ClassroomAutomationEngine {
             @Value("${app.automation.cooldown-seconds:0}") long cooldownSeconds,
             @Value("${app.automation.inactivity-seconds:60}") long inactivitySeconds,
             @Value("${app.automation.max-freshness-seconds:600}") long maxFreshnessSeconds,
-            @Value("${app.automation.vacancy-timeout-seconds:60}") long vacancyTimeoutSeconds) {
+            @Value("${app.automation.vacancy-timeout-seconds:600}") long vacancyTimeoutSeconds) {
         this.deviceRepository = deviceRepository;
         this.environmentDataRepository = environmentDataRepository;
         this.deviceCommandRepository = deviceCommandRepository;
@@ -270,10 +270,37 @@ public class ClassroomAutomationEngine {
                         String.format("No PIR motion — starting %d-second vacancy countdown.", vacancyTimeoutSeconds));
             }
 
-            if (tracker.state == OccupancyState.COUNTDOWN) {
+            if (tracker.state == OccupancyState.COUNTDOWN || tracker.state == OccupancyState.UNKNOWN_CAMERA || tracker.state == OccupancyState.OCCUPIED_CAMERA_UNKNOWN) {
                 long elapsed = (tracker.vacancyStarted != null)
                         ? Duration.between(tracker.vacancyStarted, now).getSeconds()
-                        : vacancyTimeoutSeconds;
+                        : 0;
+                if (elapsed >= vacancyTimeoutSeconds) {
+                    CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
+                    boolean fresh = cam != null && cam.cameraConnected() && cam.timestamp() != null
+                            && Duration.between(cam.timestamp(), now).getSeconds() <= cameraFreshnessSeconds;
+                    if (!fresh) {
+                        tracker.state = OccupancyState.UNKNOWN_CAMERA;
+                        tracker.vacancyStarted = now;
+                        tracker.consecutiveEmptyObservations = 0;
+                        log.warn("Classroom {} — camera unavailable/stale after {}s PIR inactivity; keeping devices ON.",
+                                classroom.getRoomNumber(), vacancyTimeoutSeconds);
+                    } else if (cam.humanPresent()) {
+                        tracker.state = OccupancyState.OCCUPIED_CAMERA_UNKNOWN;
+                        tracker.vacancyStarted = now;
+                        tracker.consecutiveEmptyObservations = 0;
+                        log.info("Classroom {} — camera detected human presence; resetting 10-min timer.",
+                                classroom.getRoomNumber());
+                    } else {
+                        tracker.consecutiveEmptyObservations += 1;
+                        if (tracker.consecutiveEmptyObservations >= requiredEmptyObservations) {
+                            tracker.state = OccupancyState.VACANT;
+                        }
+                    }
+                }
+            }
+
+            if (false) {
+                long elapsed = 0;
                 long remaining = vacancyTimeoutSeconds - elapsed;
 
                 if (remaining > 0) {
