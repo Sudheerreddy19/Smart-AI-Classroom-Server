@@ -174,7 +174,9 @@ public class AIOrchestrator {
             || p.contains("humidity") || p.contains("iot") || p.contains("camera")
             || p.contains("light") || p.contains("fan") || p.contains("projector")
             || p.contains("turn on") || p.contains("turn off") || p.contains("switch on")
-            || p.contains("switch off") || p.contains("power");
+            || p.contains("switch off") || p.contains("power") || p.contains("too hot")
+            || p.contains("anyone") || p.contains("occupied") || p.contains("empty")
+            || p.contains("gas") || p.contains("motion");
     }
     private boolean isReportRequest(String p)     { return p.contains("report") || p.contains("summary") || p.contains("generate") || p.contains("analytics"); }
     private boolean isQuizRequest(String p)       { return p.contains("quiz") || p.contains("question") || p.contains("mcq") || p.contains("test me"); }

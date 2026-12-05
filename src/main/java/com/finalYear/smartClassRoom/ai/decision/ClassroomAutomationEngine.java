@@ -42,12 +42,35 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ClassroomAutomationEngine {
 
     // ── Occupancy state enum ───────────────────────────────────────────────────
-    public enum OccupancyState { OCCUPIED, COUNTDOWN, VACANT }
+    public enum OccupancyState {
+        OCCUPIED, COUNTDOWN, VACANT,
+        OCCUPIED_PIR, OCCUPIED_CAMERA_KNOWN, OCCUPIED_CAMERA_UNKNOWN,
+        VACANCY_PENDING, EMPTY_CONFIRMED, UNKNOWN_CAMERA, SENSOR_UNAVAILABLE
+    }
+
+    public record CameraPresenceResult(
+            boolean cameraConnected,
+            boolean humanPresent,
+            boolean knownPersonDetected,
+            boolean unknownPersonDetected,
+            double confidence,
+            Instant timestamp
+    ) {
+        public static CameraPresenceResult unavailable() {
+            return new CameraPresenceResult(false, false, false, false, 0.0, null);
+        }
+    }
+
+    @FunctionalInterface
+    public interface CameraPresenceProvider {
+        CameraPresenceResult checkPresence(Long classroomId);
+    }
 
     /** Per-classroom occupancy tracking record. */
     private static class OccupancyTracker {
         OccupancyState state = OccupancyState.OCCUPIED; // default: assume occupied at startup
         Instant vacancyStarted = null;                  // set when countdown begins
+        int consecutiveEmptyObservations = 0;
 
         OccupancyTracker() {}
     }
@@ -70,6 +93,12 @@ public class ClassroomAutomationEngine {
     // ── Clock (overridable for deterministic unit tests) ──────────────────────
     @Setter
     private Clock clock = Clock.systemDefaultZone();
+
+    @Setter
+    private CameraPresenceProvider cameraPresenceProvider = classroomId -> CameraPresenceResult.unavailable();
+
+    @Getter @Setter private int requiredEmptyObservations = 2;
+    @Getter @Setter private long cameraFreshnessSeconds = 30;
 
     // ── In-memory state maps ──────────────────────────────────────────────────
     /** Key: "{classroomId}_{deviceType}" → Instant of last state change (anti-flapping) */
@@ -214,6 +243,7 @@ public class ClassroomAutomationEngine {
             }
             tracker.state = OccupancyState.OCCUPIED;
             tracker.vacancyStarted = null;
+            tracker.consecutiveEmptyObservations = 0;
 
             results.add(new AutomationDecisionResult(
                     "PIR_OCCUPANCY",

@@ -87,8 +87,11 @@ public class DeviceAgent extends BaseAgent {
                     .build();
         }
 
-        // 2. Sensor / Telemetry Query Intent (temperature, humidity, motion, occupancy, gas)
-        if (isSensorQuery(prompt)) {
+        // 2. Sensor / Telemetry / Occupancy / Why Query Intent
+        if (isSensorQuery(prompt) || prompt.contains("anyone") || prompt.contains("empty")
+                || prompt.contains("why") || prompt.contains("happening")
+                || prompt.contains("camera") || prompt.contains("working")
+                || prompt.contains("fan") || prompt.contains("light")) {
             Map<String, Object> sensors = toolsService.getCurrentSensorReadings(classroomId);
             if ("AVAILABLE".equals(sensors.get("status"))) {
                 String telemetryText = String.format(
