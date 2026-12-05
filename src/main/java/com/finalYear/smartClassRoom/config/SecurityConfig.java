@@ -65,8 +65,9 @@ public class SecurityConfig {
 
                 // ── IoT: Hardware telemetry & heartbeat (no auth needed from hardware) ──
                 .requestMatchers("/api/devices/*/heartbeat").permitAll()
-                .requestMatchers("/api/environment/ingest", "/api/iot/telemetry").permitAll()
+                .requestMatchers("/api/environment/ingest", "/api/environment/ack", "/api/iot/telemetry").permitAll()
                 .requestMatchers("/api/ai/provider-status", "/api/ai/test").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/kiosk/session").permitAll()
 
                 // ── Kiosk: Classroom display (always-on screen, no login required) ──────
                 // Physical classroom display reads live data without any JWT token.
@@ -78,11 +79,14 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/devices/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/timetables/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/classrooms/**").permitAll()
-                // AI / JARVIS endpoints — kiosk voice assistant works without login
+                // AI / JARVIS endpoints — chat + read-only tool queries remain public;
+                // device control tools require staff JWT OR restricted server-issued ROLE_KIOSK token.
                 .requestMatchers(HttpMethod.POST, "/api/ai/chat").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/ai/**").permitAll()
                 .requestMatchers("/api/ai/sessions/**").permitAll()
-                .requestMatchers("/api/ai/tools/**").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/ai/tools/control", "/api/ai/tools/execute")
+                    .hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER", "KIOSK")
+                .requestMatchers("/api/ai/tools/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER", "KIOSK")
                 // Voice-triggered Face Attendance & Session endpoints — public for classroom kiosk assistant
                 .requestMatchers("/api/attendance/face/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/attendance/sessions/**", "/api/attendance/session/**").permitAll()

@@ -25,4 +25,9 @@ public class AIQueryRequest {
     private String sessionTitle;
 
     private List<Map<String, String>> conversationHistory;
+
+    private Long classroomId;
+
+    /** Server-verified flag set by AIController from SecurityContextHolder; never trust client JSON alone. */
+    private boolean kioskAuthorized;
 }

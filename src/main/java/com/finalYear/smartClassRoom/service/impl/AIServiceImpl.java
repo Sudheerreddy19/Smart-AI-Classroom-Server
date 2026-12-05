@@ -139,7 +139,8 @@ public class AIServiceImpl implements AIService {
                 .userId(null)
                 .role(null)
                 .prompt(prompt)
-                .classroomId(1L)
+                .classroomId(request.getClassroomId() != null ? request.getClassroomId() : 1L)
+                .kioskAuthorized(request.isKioskAuthorized())
                 .subjectContext(request.getSubjectContext())
                 .conversationHistory(request.getConversationHistory())
                 .build();

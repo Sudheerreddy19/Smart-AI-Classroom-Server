@@ -78,6 +78,7 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
             case "RECOGNITION_EVENT" -> handleRecognitionEvent(session, data);
             case "UNKNOWN_FACE_EVENT" -> handleUnknownFaceEvent(session, data);
             case "CAMERA_STATUS" -> handleCameraStatus(session, data);
+            case "PRESENCE_RESULT" -> handlePresenceResult(session, data);
             case "ATTENDANCE_COMPLETE" -> handleAttendanceComplete(session, data);
             default -> log.warn("[AGENT-WS] Unknown message type '{}' from session {}", type, session.getId());
         }
@@ -222,6 +223,16 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
         String message = (String) data.getOrDefault("message", "");
         log.info("[AGENT-WS] CAMERA_STATUS: status={} message={}", status, message);
         sessionManager.updateCameraStatus(status, message);
+    }
+
+    private void handlePresenceResult(WebSocketSession session, Map<String, Object> data) {
+        if (!Boolean.TRUE.equals(session.getAttributes().get(ATTR_AUTHENTICATED))) {
+            log.warn("[AGENT-WS] Unauthenticated PRESENCE_RESULT from session {}", session.getId());
+            return;
+        }
+        log.debug("[AGENT-WS] Received PRESENCE_RESULT requestId={} status={}",
+                data.get("requestId"), data.get("presenceStatus"));
+        sessionManager.completePresenceCheck(data);
     }
 
     private void handleAttendanceComplete(WebSocketSession session, Map<String, Object> data) {

@@ -55,6 +55,15 @@ public class AIController {
         AIQueryRequest request = new AIQueryRequest();
         request.setPrompt(question);
         request.setQueryType(com.finalYear.smartClassRoom.entity.AIQuery.QueryType.GENERAL);
+        com.finalYear.smartClassRoom.config.KioskPrincipal kiosk = resolveKioskPrincipal();
+        request.setKioskAuthorized(kiosk != null);
+        if (kiosk != null) {
+            request.setClassroomId(kiosk.getClassroomId());
+        } else if (body.containsKey("classroomId")) {
+            try {
+                request.setClassroomId(Long.parseLong(String.valueOf(body.get("classroomId"))));
+            } catch (Exception ignored) {}
+        }
         if (userId != null && body.containsKey("sessionId")) {
             try {
                 request.setSessionId(Long.parseLong(String.valueOf(body.get("sessionId"))));
@@ -188,6 +197,16 @@ public class AIController {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth != null && auth.getPrincipal() instanceof com.finalYear.smartClassRoom.entity.User user) {
                 return user.getId();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private com.finalYear.smartClassRoom.config.KioskPrincipal resolveKioskPrincipal() {
+        try {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof com.finalYear.smartClassRoom.config.KioskPrincipal kiosk) {
+                return kiosk;
             }
         } catch (Exception ignored) {}
         return null;

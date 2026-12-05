@@ -440,11 +440,12 @@ public class ClassroomAutomationEngineTest {
         Instant t65 = BASE.plusSeconds(65);
         engine.setClock(Clock.fixed(t65, UTC));
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
-        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
+        assertNull(engine.getVacancyCountdown(1L));
 
         // Same timestamp again -> duplicate ignored
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
-        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
 
         // Second distinct fresh timestamp -> VACANT
         Instant t70 = BASE.plusSeconds(70);
@@ -452,6 +453,205 @@ public class ClassroomAutomationEngineTest {
         engine.setClock(Clock.fixed(t70, UTC));
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t70));
         assertEquals("VACANT", engine.getOccupancyStatus(1L));
+    }
+
+    @Test
+    @DisplayName("S16: 600s timer preserves original vacancyStarted on camera unavailability and retries after 30s")
+    void s16_cameraFailurePreservesOriginalTimerAndRetriesAfter30s() {
+        engine.setVacancyTimeoutSeconds(600L);
+        engine.setCameraRetrySeconds(30L);
+        engine.setRequiredEmptyObservations(2);
+
+        java.util.concurrent.atomic.AtomicInteger camCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        engine.setCameraPresenceProvider(id -> {
+            camCalls.incrementAndGet();
+            return ClassroomAutomationEngine.CameraPresenceResult.unavailable();
+        });
+
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+        Instant tStart = BASE.plusSeconds(5);
+        engine.setClock(Clock.fixed(tStart, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, tStart));
+        assertEquals(1, camCalls.get()); // immediate check on HIGH -> LOW
+        assertEquals(tStart, engine.getVacancyStarted(1L));
+        assertEquals(600L, engine.getVacancyCountdown(1L));
+
+        // At +600s (t = 605): camera fails -> UNKNOWN_CAMERA, but original vacancyStarted (tStart) MUST remain preserved!
+        Instant t605 = BASE.plusSeconds(605);
+        engine.setClock(Clock.fixed(t605, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t605));
+        assertEquals(2, camCalls.get());
+        assertEquals("UNKNOWN_CAMERA", engine.getOccupancyStatus(1L));
+        assertEquals(tStart, engine.getVacancyStarted(1L));
+        assertNull(engine.getVacancyCountdown(1L));
+
+        // At +10s after failure (t = 615 < 30s retry): must NOT hammer camera
+        Instant t615 = BASE.plusSeconds(615);
+        engine.setClock(Clock.fixed(t615, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t615));
+        assertEquals(2, camCalls.get());
+
+        // At +30s after failure (t = 635): retries camera -> first EMPTY -> VACANCY_PENDING
+        Instant t635 = BASE.plusSeconds(635);
+        engine.setCameraPresenceProvider(id -> {
+            camCalls.incrementAndGet();
+            return new ClassroomAutomationEngine.CameraPresenceResult(
+                    true, false, false, false, 0.0, t635, "EMPTY", "r1", 0, true, null);
+        });
+        engine.setClock(Clock.fixed(t635, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t635));
+        assertEquals(3, camCalls.get());
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
+
+        // Duplicate requestId must NOT count twice
+        Instant t638 = BASE.plusSeconds(638);
+        engine.setCameraPresenceProvider(id -> {
+            camCalls.incrementAndGet();
+            return new ClassroomAutomationEngine.CameraPresenceResult(
+                    true, false, false, false, 0.0, t638, "EMPTY", "r1", 0, true, null);
+        });
+        engine.setClock(Clock.fixed(t638, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t638));
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
+
+        // Second distinct requestId & timestamp -> VACANT
+        Instant t640 = BASE.plusSeconds(640);
+        engine.setCameraPresenceProvider(id -> {
+            camCalls.incrementAndGet();
+            return new ClassroomAutomationEngine.CameraPresenceResult(
+                    true, false, false, false, 0.0, t640, "EMPTY", "r2", 0, true, null);
+        });
+        engine.setClock(Clock.fixed(t640, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t640));
+        assertEquals("VACANT", engine.getOccupancyStatus(1L));
+    }
+
+    @Test
+    @DisplayName("S17: Stale or missing-timestamp or UNKNOWN camera result never confirms vacancy")
+    void s17_staleMissingOrUnknownCameraRejected() {
+        engine.setRequiredEmptyObservations(1);
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+
+        // Stale timestamp (>30s old) at t = 65
+        Instant t65 = BASE.plusSeconds(65);
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.0, BASE, "EMPTY", "stale-1", 0, true, null));
+        engine.setClock(Clock.fixed(t65, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("UNKNOWN_CAMERA", engine.getOccupancyStatus(1L));
+
+        // Missing timestamp or UNKNOWN status -> still never VACANT
+        engine.setCameraRetrySeconds(0L);
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.2, t65, "UNKNOWN", "unk-1", 0, true, "dark"));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("UNKNOWN_CAMERA", engine.getOccupancyStatus(1L));
+    }
+
+    @Test
+    @DisplayName("S18: PIR HIGH or camera HUMAN_PRESENT during VACANCY_PENDING resets occupancy to occupied")
+    void s18_motionOrHumanDuringVacancyPendingResetsOccupancy() {
+        engine.setRequiredEmptyObservations(2);
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+
+        Instant t65 = BASE.plusSeconds(65);
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.0, t65, "EMPTY", "e1", 0, true, null));
+        engine.setClock(Clock.fixed(t65, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
+
+        // Case A: Camera HUMAN_PRESENT during VACANCY_PENDING -> resets timer
+        Instant t68 = BASE.plusSeconds(68);
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, true, false, false, 0.9, t68, "HUMAN_PRESENT", "h1", 1, true, null));
+        engine.setClock(Clock.fixed(t68, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t68));
+        assertEquals("OCCUPIED_CAMERA_UNKNOWN", engine.getOccupancyStatus(1L));
+
+        // Drive back to VACANCY_PENDING then PIR HIGH resets cleanly
+        engine.resetTrackers();
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, BASE));
+        engine.setClock(Clock.fixed(t1, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t1));
+        engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
+                true, false, false, false, 0.0, t65, "EMPTY", "e2", 0, true, null));
+        engine.setClock(Clock.fixed(t65, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
+        assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
+
+        Instant t69 = BASE.plusSeconds(69);
+        engine.setClock(Clock.fixed(t69, UTC));
+        engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, true, t69));
+        assertEquals("OCCUPIED", engine.getOccupancyStatus(1L));
+        assertNull(engine.getVacancyCountdown(1L));
+    }
+
+    @Test
+    @DisplayName("S19: Manual fan and light OFF overrides are respected throughout COUNTDOWN")
+    void s19_manualOffRespectedThroughoutCountdown() {
+        DeviceOverride fanOff = DeviceOverride.builder()
+                .classroom(classroom).deviceType("FAN").forcedState("OFF")
+                .setBy("teacher@school.edu").reason("Manual OFF")
+                .expiresAt(LocalDateTime.ofInstant(BASE.plusSeconds(3600), UTC)).active(true).build();
+        DeviceOverride lightOff = DeviceOverride.builder()
+                .classroom(classroom).deviceType("LIGHT").forcedState("OFF")
+                .setBy("teacher@school.edu").reason("Manual OFF")
+                .expiresAt(LocalDateTime.ofInstant(BASE.plusSeconds(3600), UTC)).active(true).build();
+        when(deviceOverrideService.getActiveOverride(classroom, "FAN")).thenReturn(Optional.of(fanOff));
+        when(deviceOverrideService.getActiveOverride(classroom, "LIGHT")).thenReturn(Optional.of(lightOff));
+
+        engine.evaluateTelemetry(classroom, makeData(30.0, 500.0, true, BASE));
+        Instant t1 = BASE.plusSeconds(1);
+        engine.setClock(Clock.fixed(t1, UTC));
+        EnvironmentData countdownData = makeData(30.0, 500.0, false, t1);
+        engine.evaluateTelemetry(classroom, countdownData);
+
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+        assertEquals("OFF", countdownData.getFanStatus());
+        assertEquals("OFF", countdownData.getLightStatus());
+    }
+
+    @Test
+    @DisplayName("S20: Restart timer reconstruction preserves original persisted PIR transition and ignores stale history")
+    void s20_restartReconstructionUsesFreshPersistenceAndRejectsStale() {
+        engine.setVacancyTimeoutSeconds(600L);
+        engine.setMaxFreshnessSeconds(600L);
+
+        // Simulated restart at t = 550s with persisted motion=true@0s and LOW@10s..500s
+        Instant tNow = BASE.plusSeconds(550);
+        when(environmentDataRepository.findByClassroomOrderByRecordedAtAsc(classroom)).thenReturn(List.of(
+                makeData(27.0, 1000.0, true, BASE),
+                makeData(27.0, 1000.0, false, BASE.plusSeconds(10)),
+                makeData(27.0, 1000.0, false, BASE.plusSeconds(500))
+        ));
+
+        engine.setClock(Clock.fixed(tNow, UTC));
+        engine.evaluateTelemetry(classroom, makeData(27.0, 1000.0, false, tNow));
+
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+        // Original LOW started at BASE+10 -> elapsed = 540s -> remaining = 60s
+        assertEquals(BASE.plusSeconds(10), engine.getVacancyStarted(1L));
+        assertEquals(60L, engine.getVacancyCountdown(1L));
+
+        // Fresh boot with STALE history (>600s gap): must NOT falsely inherit old timer
+        engine.resetTrackers();
+        Instant staleRestartNow = BASE.plusSeconds(2000);
+        when(environmentDataRepository.findByClassroomOrderByRecordedAtAsc(classroom)).thenReturn(List.of(
+                makeData(27.0, 1000.0, false, BASE)
+        ));
+        engine.setClock(Clock.fixed(staleRestartNow, UTC));
+        engine.evaluateTelemetry(classroom, makeData(27.0, 1000.0, false, staleRestartNow));
+        assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
+        assertEquals(600L, engine.getVacancyCountdown(1L));
     }
 
     @Test

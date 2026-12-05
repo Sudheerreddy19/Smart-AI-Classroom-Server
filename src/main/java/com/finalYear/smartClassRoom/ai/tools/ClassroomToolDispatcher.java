@@ -1,5 +1,6 @@
 package com.finalYear.smartClassRoom.ai.tools;
 
+import com.finalYear.smartClassRoom.config.KioskPrincipal;
 import com.finalYear.smartClassRoom.entity.User;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -78,6 +79,43 @@ public class ClassroomToolDispatcher {
             return Map.of(
                     "status", "ERROR",
                     "message", "Failed to execute tool '" + toolName + "': " + e.getMessage()
+            );
+        }
+    }
+
+    public Map<String, Object> dispatchForKiosk(String toolName, Map<String, Object> args, KioskPrincipal kiosk) {
+        if (toolName == null || toolName.isBlank()) {
+            return Map.of("status", "ERROR", "message", "Tool name cannot be empty");
+        }
+        Map<String, Object> arguments = (args != null) ? args : Collections.emptyMap();
+        Long scopedClassroomId = kiosk != null ? kiosk.getClassroomId() : parseLong(arguments.get("classroomId"));
+
+        log.info("Dispatching kiosk tool='{}' client='{}' classroomId={}",
+                toolName, kiosk != null ? kiosk.getClientId() : "unknown", scopedClassroomId);
+
+        try {
+            return switch (toolName) {
+                case "getCurrentSensorReadings" -> toolsService.getCurrentSensorReadings(scopedClassroomId);
+                case "getDeviceStatus" -> toolsService.getDeviceStatus(scopedClassroomId, (String) arguments.get("deviceId"));
+                case "getCurrentTimetable" -> toolsService.getCurrentTimetable(scopedClassroomId);
+                case "getUpcomingClasses" -> toolsService.getUpcomingClasses(scopedClassroomId, parseInteger(arguments.get("limit")));
+                case "getAttendanceSummary" -> toolsService.getAttendanceSummary(scopedClassroomId, (String) arguments.get("date"));
+                case "controlDevice" -> {
+                    Long requestedCid = parseLong(arguments.get("classroomId"));
+                    String target = (String) arguments.get("target");
+                    String action = (String) arguments.get("action");
+                    yield toolsService.executeDeviceControlForKiosk(requestedCid, target, action, true, kiosk, null);
+                }
+                default -> Map.of(
+                        "status", "FORBIDDEN",
+                        "message", "Tool '" + toolName + "' is not permitted in JARVIS kiosk mode."
+                );
+            };
+        } catch (Exception e) {
+            log.error("Error executing kiosk tool '{}': {}", toolName, e.getMessage(), e);
+            return Map.of(
+                    "status", "ERROR",
+                    "message", "Failed to execute kiosk tool '" + toolName + "': " + e.getMessage()
             );
         }
     }

@@ -1,13 +1,18 @@
 package com.finalYear.smartClassRoom.ai.tools;
 
+import com.finalYear.smartClassRoom.config.KioskPrincipal;
 import com.finalYear.smartClassRoom.entity.*;
 import com.finalYear.smartClassRoom.repository.*;
 import com.finalYear.smartClassRoom.service.AuditLogService;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -26,6 +31,8 @@ import java.util.stream.Collectors;
 @Slf4j
 public class ClassroomToolsService {
 
+    private static final Set<String> SUPPORTED_TARGETS = Set.of("LIGHT", "FAN", "PROJECTOR", "ALL");
+
     private final EnvironmentDataRepository environmentDataRepository;
     private final DeviceRepository deviceRepository;
     private final ClassroomRepository classroomRepository;
@@ -35,6 +42,18 @@ public class ClassroomToolsService {
     private final UserRepository userRepository;
     private final DeviceCommandRepository deviceCommandRepository;
     private final com.finalYear.smartClassRoom.service.DeviceOverrideService deviceOverrideService;
+
+    @Autowired(required = false)
+    @Setter
+    private CommandDeliveryCoordinator deliveryCoordinator;
+
+    @Value("${app.kiosk.ack-timeout-ms:6500}")
+    @Setter
+    private long ackTimeoutMs = 6500L;
+
+    @Value("${app.kiosk.esp32-online-window-seconds:45}")
+    @Setter
+    private long esp32OnlineWindowSeconds = 45L;
 
     // ── 1. getCurrentSensorReadings ───────────────────────────────────────────
     @Transactional(readOnly = true)
@@ -294,15 +313,87 @@ public class ClassroomToolsService {
         return summary;
     }
 
-    // ── 6. executeDeviceControl (RBAC, Safety Checks, Confirmation & Audit Log) ──
+    // ── 6. executeDeviceControl (RBAC / Kiosk Auth, Safety Checks, Confirmation & ESP32 Ack) ──
     @Transactional
     public Map<String, Object> executeDeviceControl(Long classroomId, String target, String action, boolean confirmed, User user) {
-        // A. RBAC Check: Only TEACHER, ADMIN, HOD, SUPER_ADMIN permitted
-        if (user == null || user.getRole() == User.Role.STUDENT) {
+        return executeDeviceControlInternal(classroomId, target, action, confirmed, user, null, null);
+    }
+
+    @Transactional
+    public Map<String, Object> executeDeviceControlForKiosk(
+            Long classroomId, String target, String action, boolean confirmed, KioskPrincipal kiosk, String originalSpeech) {
+        return executeDeviceControlInternal(classroomId, target, action, confirmed, null, kiosk, originalSpeech);
+    }
+
+    private Map<String, Object> executeDeviceControlInternal(
+            Long classroomId,
+            String target,
+            String action,
+            boolean confirmed,
+            User user,
+            KioskPrincipal kiosk,
+            String originalSpeech) {
+
+        String actorEmail;
+        String actorRole;
+
+        // A. Authorization Check: Kiosk (restricted) OR Staff User (TEACHER/HOD/ADMIN/SUPER_ADMIN)
+        if (kiosk != null) {
+            if (classroomId != null && !classroomId.equals(kiosk.getClassroomId())) {
+                return Map.of(
+                        "status", "FORBIDDEN",
+                        "executed", false,
+                        "verified", false,
+                        "message", "Kiosk session is not authorized for classroom ID: " + classroomId
+                );
+            }
+            if (target == null || !kiosk.isTargetAllowed(target)) {
+                return Map.of(
+                        "status", "FORBIDDEN",
+                        "executed", false,
+                        "verified", false,
+                        "message", "Unsupported or restricted target for JARVIS kiosk mode. Allowed targets: LIGHT, FAN, ALL."
+                );
+            }
+            actorEmail = "jarvis-kiosk@" + kiosk.getClientId();
+            actorRole = "KIOSK";
+            if (classroomId == null) {
+                classroomId = kiosk.getClassroomId();
+            }
+        } else {
+            if (user == null || user.getRole() == User.Role.STUDENT) {
+                return Map.of(
+                        "status", "FORBIDDEN",
+                        "executed", false,
+                        "verified", false,
+                        "message", "You don't have permission to control classroom devices. Only teachers and administrators can perform this action."
+                );
+            }
+            actorEmail = user.getEmail();
+            actorRole = user.getRole().name();
+        }
+
+        // B. Strict Target & Action Validation
+        String rawTarget = (target != null) ? target.trim().toUpperCase(Locale.ROOT) : "";
+        String targetNorm = normalizeTarget(rawTarget);
+        String actionNorm = (action != null) ? action.trim().toUpperCase(Locale.ROOT) : "";
+
+        if (!"ON".equals(actionNorm) && !"OFF".equals(actionNorm)) {
             return Map.of(
-                    "status", "FORBIDDEN",
+                    "status", "UNSUPPORTED_OPERATION",
                     "executed", false,
-                    "message", "You don't have permission to control classroom devices. Only teachers and administrators can perform this action."
+                    "verified", false,
+                    "message", "Unsupported device action '" + action + "'. Supported actions: ON, OFF."
+            );
+        }
+
+        boolean isKnownDeviceId = kiosk == null && !rawTarget.isBlank() && deviceRepository.findByDeviceId(target.trim()).isPresent();
+        if (!SUPPORTED_TARGETS.contains(targetNorm) && !isKnownDeviceId) {
+            return Map.of(
+                    "status", "UNSUPPORTED_OPERATION",
+                    "executed", false,
+                    "verified", false,
+                    "message", "Unsupported device target '" + target + "'. Supported targets: LIGHT, FAN, PROJECTOR, ALL."
             );
         }
 
@@ -311,20 +402,37 @@ public class ClassroomToolsService {
             return Map.of(
                     "status", "ERROR",
                     "executed", false,
+                    "verified", false,
                     "message", "Classroom not found for ID: " + classroomId
             );
         }
 
-        String targetNorm = (target != null) ? target.trim().toUpperCase(Locale.ROOT) : "ALL";
-        String actionNorm = (action != null) ? action.trim().toUpperCase(Locale.ROOT) : "OFF";
+        EnvironmentData latest = environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom);
 
-        // B. Safety Checks
+        // C. Safety Checks (Priority 1: Gas Emergency Protection)
+        boolean gasEmergency = latest != null && (
+                Boolean.TRUE.equals(latest.getGasLeak())
+                || (latest.getGasPpm() != null && latest.getGasPpm() >= 400.0)
+        );
+        if (gasEmergency) {
+            auditLogService.log("SAFETY_EMERGENCY_BLOCK", "Classroom", classroom.getId(),
+                    String.format("Blocked %s %s %s due to active gas emergency.", actorEmail, targetNorm, actionNorm));
+            return Map.of(
+                    "status", "BLOCKED_SAFETY",
+                    "executed", false,
+                    "verified", false,
+                    "verificationStatus", "GAS_EMERGENCY_BLOCKED",
+                    "classroomId", classroom.getId(),
+                    "roomNumber", classroom.getRoomNumber(),
+                    "message", "SAFETY INTERLOCK: Gas emergency detected in " + classroom.getRoomNumber() + ". Relay switching is blocked to prevent electrical arcing."
+            );
+        }
+
         List<String> safetyWarnings = new ArrayList<>();
 
         if ("OFF".equals(actionNorm)) {
             // Safety Check 1: Motion detected in last 5 minutes when turning off lights or all power
-            if ("LIGHT".equals(targetNorm) || "LIGHTS".equals(targetNorm) || "ALL".equals(targetNorm) || "POWER".equals(targetNorm)) {
-                EnvironmentData latest = environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom);
+            if ("LIGHT".equals(targetNorm) || "ALL".equals(targetNorm)) {
                 LocalDateTime fiveMinutesAgo = LocalDateTime.now().minusMinutes(5);
                 boolean recentMotion = latest != null && (
                         (latest.getRecordedAt() != null && latest.getRecordedAt().isAfter(fiveMinutesAgo) && Boolean.TRUE.equals(latest.getMotionDetected()))
@@ -337,7 +445,7 @@ public class ClassroomToolsService {
             }
 
             // Safety Check 2: Projector turned off during an active timetable class
-            if ("PROJECTOR".equals(targetNorm) || "ALL".equals(targetNorm) || "POWER".equals(targetNorm)) {
+            if ("PROJECTOR".equals(targetNorm) || "ALL".equals(targetNorm)) {
                 Map<String, Object> tt = getCurrentTimetable(classroom.getId());
                 if ("IN_SESSION".equals(tt.get("status"))) {
                     safetyWarnings.add(String.format(
@@ -348,8 +456,8 @@ public class ClassroomToolsService {
             }
         }
 
-        // C. Confirmation Step: If not explicitly confirmed, return confirmation preview
-        if (!confirmed) {
+        // D. Confirmation Step: preserve preview confirmation for unconfirmed direct staff requests
+        if (!confirmed && kiosk == null) {
             String previewMsg = String.format("Are you sure you want to turn %s %s in %s?",
                     actionNorm, targetNorm, classroom.getRoomNumber());
 
@@ -365,14 +473,148 @@ public class ClassroomToolsService {
             return preview;
         }
 
-        // D. Execution Step: Perform state changes
         List<Device> classroomDevices = deviceRepository.findByClassroom(classroom);
-        Device.DeviceStatus targetStatus = "ON".equals(actionNorm) ? Device.DeviceStatus.ONLINE : Device.DeviceStatus.OFFLINE;
+        boolean isRelayTarget = "LIGHT".equals(targetNorm) || "FAN".equals(targetNorm) || "ALL".equals(targetNorm);
+        boolean esp32Online = isEsp32Online(classroom.getId(), latest, classroomDevices);
 
+        String commandUuid = "cmd-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 6);
+        LocalDateTime now = LocalDateTime.now();
+
+        // E. Offline hardware guard for ESP32-controlled classroom relays
+        if (isRelayTarget && deliveryCoordinator != null && !esp32Online) {
+            DeviceCommand failedCmd = DeviceCommand.builder()
+                    .commandId(commandUuid)
+                    .classroom(classroom)
+                    .targetType(targetNorm)
+                    .action(actionNorm)
+                    .issuedBy(actorEmail)
+                    .reason("ESP32 offline: " + (originalSpeech != null ? originalSpeech : targetNorm + " -> " + actionNorm))
+                    .status(DeviceCommand.CommandStatus.FAILED)
+                    .errorMessage("ESP32 hardware offline (no recent telemetry)")
+                    .issuedAt(now)
+                    .build();
+            deviceCommandRepository.save(failedCmd);
+            auditLogService.log("AI_DEVICE_CONTROL_OFFLINE", "Classroom", classroom.getId(),
+                    String.format("User %s (%s) attempted %s %s in %s, but ESP32 is offline.",
+                            actorEmail, actorRole, targetNorm, actionNorm, classroom.getRoomNumber()));
+
+            Map<String, Object> offlineResp = new LinkedHashMap<>();
+            offlineResp.put("status", "DEVICE_OFFLINE");
+            offlineResp.put("executed", false);
+            offlineResp.put("verified", false);
+            offlineResp.put("verificationStatus", "DEVICE_OFFLINE");
+            offlineResp.put("commandId", commandUuid);
+            offlineResp.put("commandStatus", DeviceCommand.CommandStatus.FAILED.name());
+            offlineResp.put("target", targetNorm);
+            offlineResp.put("action", actionNorm);
+            offlineResp.put("classroomId", classroom.getId());
+            offlineResp.put("roomNumber", classroom.getRoomNumber());
+            offlineResp.put("message", String.format(
+                    "Classroom ESP32 hardware is currently offline (no recent telemetry). Could not turn %s %s in %s.",
+                    actionNorm, targetNorm, classroom.getRoomNumber()));
+            return offlineResp;
+        }
+
+        // F. Enqueue Command & Wait for Genuine Hardware Execution/Acknowledgment when ESP32 is live
+        DeviceCommand cmd = DeviceCommand.builder()
+                .commandId(commandUuid)
+                .classroom(classroom)
+                .targetType(targetNorm)
+                .action(actionNorm)
+                .issuedBy(actorEmail)
+                .reason(String.format("%s control: %s -> %s", actorRole, targetNorm, actionNorm))
+                .status(isRelayTarget && deliveryCoordinator != null
+                        ? DeviceCommand.CommandStatus.CREATED
+                        : DeviceCommand.CommandStatus.ACKNOWLEDGED)
+                .issuedAt(now)
+                .dispatchedAt(now)
+                .build();
+        deviceCommandRepository.save(cmd);
+
+        DeviceOverride override = deviceOverrideService.setOverride(
+                classroom, targetNorm, actionNorm, actorEmail,
+                kiosk != null ? "JARVIS Kiosk voice/chat command" : "Manual control via JARVIS tools", 60);
+
+        if (isRelayTarget && deliveryCoordinator != null) {
+            Map<String, Object> esp32Payload = new LinkedHashMap<>();
+            esp32Payload.put("commandId", commandUuid);
+            esp32Payload.put("classroomId", classroom.getId());
+            esp32Payload.put("originalSpeech", originalSpeech != null ? originalSpeech : ("Turn " + actionNorm.toLowerCase() + " " + targetNorm.toLowerCase()));
+            esp32Payload.put("device", targetNorm);
+            esp32Payload.put("action", actionNorm);
+            esp32Payload.put("authorization", actorRole);
+            esp32Payload.put("executionStatus", "QUEUED");
+            esp32Payload.put("timestamp", java.time.Instant.now().toString());
+            deliveryCoordinator.queueCommand(classroom.getId(), esp32Payload);
+
+            CommandDeliveryCoordinator.AckResult ack =
+                    deliveryCoordinator.awaitAck(commandUuid, Duration.ofMillis(ackTimeoutMs));
+
+            if (ack == null) {
+                cmd.setStatus(DeviceCommand.CommandStatus.EXPIRED);
+                cmd.setErrorMessage("ESP32 acknowledgment timed out");
+                deviceCommandRepository.save(cmd);
+                deliveryCoordinator.clearQueuedCommand(classroom.getId(), commandUuid, "EXPIRED");
+                if (override != null && override.getId() != null) {
+                    deviceOverrideService.clearOverride(override.getId());
+                }
+                auditLogService.log("AI_DEVICE_CONTROL_TIMEOUT", "Classroom", classroom.getId(),
+                        String.format("Command %s (%s -> %s) timed out waiting for ESP32 acknowledgment.",
+                                commandUuid, targetNorm, actionNorm));
+
+                Map<String, Object> timeoutResp = new LinkedHashMap<>();
+                timeoutResp.put("status", "UNVERIFIED");
+                timeoutResp.put("executed", false);
+                timeoutResp.put("verified", false);
+                timeoutResp.put("verificationStatus", "TIMEOUT");
+                timeoutResp.put("commandId", commandUuid);
+                timeoutResp.put("commandStatus", DeviceCommand.CommandStatus.EXPIRED.name());
+                timeoutResp.put("target", targetNorm);
+                timeoutResp.put("action", actionNorm);
+                timeoutResp.put("classroomId", classroom.getId());
+                timeoutResp.put("roomNumber", classroom.getRoomNumber());
+                timeoutResp.put("message", String.format(
+                        "Command timed out: ESP32 in %s did not acknowledge turning %s %s.",
+                        classroom.getRoomNumber(), actionNorm, targetNorm));
+                return timeoutResp;
+            }
+
+            if (ack.gasEmergency() || !ack.verified()) {
+                cmd.setStatus(DeviceCommand.CommandStatus.FAILED);
+                cmd.setErrorMessage(ack.gasEmergency() ? "Gas emergency blocked relay on ESP32" : "ESP32 GPIO verification failed");
+                deviceCommandRepository.save(cmd);
+                if (override != null && override.getId() != null) {
+                    deviceOverrideService.clearOverride(override.getId());
+                }
+                Map<String, Object> failResp = new LinkedHashMap<>();
+                failResp.put("status", ack.gasEmergency() ? "BLOCKED_SAFETY" : "FAILED");
+                failResp.put("executed", false);
+                failResp.put("verified", false);
+                failResp.put("verificationStatus", ack.gasEmergency() ? "GAS_EMERGENCY_BLOCKED" : "GPIO_VERIFICATION_FAILED");
+                failResp.put("commandId", commandUuid);
+                failResp.put("commandStatus", DeviceCommand.CommandStatus.FAILED.name());
+                failResp.put("target", targetNorm);
+                failResp.put("action", actionNorm);
+                failResp.put("classroomId", classroom.getId());
+                failResp.put("roomNumber", classroom.getRoomNumber());
+                failResp.put("message", ack.gasEmergency()
+                        ? "ESP32 blocked relay update due to local gas emergency."
+                        : "ESP32 reported GPIO verification failure for " + targetNorm + ".");
+                return failResp;
+            }
+
+            cmd.setStatus(DeviceCommand.CommandStatus.VERIFIED);
+            cmd.setAcknowledgedAt(LocalDateTime.now());
+            cmd.setVerifiedAt(LocalDateTime.now());
+            deviceCommandRepository.save(cmd);
+        }
+
+        // G. Apply DB Device & EnvironmentData updates for confirmed / verified execution
+        Device.DeviceStatus targetStatus = "ON".equals(actionNorm) ? Device.DeviceStatus.ONLINE : Device.DeviceStatus.OFFLINE;
         String previousState = "OFF";
         int affectedCount = 0;
 
-        if ("ALL".equals(targetNorm) || "POWER".equals(targetNorm)) {
+        if ("ALL".equals(targetNorm)) {
             for (Device d : classroomDevices) {
                 previousState = d.getStatus().name();
                 d.setStatus(targetStatus);
@@ -389,8 +631,7 @@ public class ClassroomToolsService {
                 }
             }
         } else {
-            // Specific device ID or generic Light/Fan relay
-            Optional<Device> specific = deviceRepository.findByDeviceId(target);
+            Optional<Device> specific = deviceRepository.findByDeviceId(target != null ? target.trim() : "");
             if (specific.isPresent()) {
                 Device d = specific.get();
                 previousState = d.getStatus().name();
@@ -398,7 +639,6 @@ public class ClassroomToolsService {
                 deviceRepository.save(d);
                 affectedCount++;
             } else {
-                // Look for matching relay/type in classroom
                 for (Device d : classroomDevices) {
                     if (d.getDeviceName().toUpperCase().contains(targetNorm) || d.getDeviceType().name().contains(targetNorm)) {
                         previousState = d.getStatus().name();
@@ -410,57 +650,53 @@ public class ClassroomToolsService {
             }
         }
 
-        // Also reflect in latest EnvironmentData for immediate sensor telemetry query consistency
-        EnvironmentData latest = environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom);
         if (latest != null) {
-            if ("LIGHT".equals(targetNorm) || "LIGHTS".equals(targetNorm) || "ALL".equals(targetNorm)) {
+            if ("LIGHT".equals(targetNorm) || "ALL".equals(targetNorm)) {
                 latest.setLightStatus(actionNorm);
             }
-            if ("FAN".equals(targetNorm) || "FANS".equals(targetNorm) || "ALL".equals(targetNorm)) {
+            if ("FAN".equals(targetNorm) || "ALL".equals(targetNorm)) {
                 latest.setFanStatus(actionNorm);
             }
             environmentDataRepository.save(latest);
         }
 
-        // E. Record Command Lifecycle & Establish Durable Teacher Override
-        String commandUuid = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now();
+        if (!isRelayTarget || deliveryCoordinator == null) {
+            cmd.setStatus(affectedCount > 0 ? DeviceCommand.CommandStatus.ACKNOWLEDGED : DeviceCommand.CommandStatus.FAILED);
+            cmd.setAcknowledgedAt(affectedCount > 0 ? LocalDateTime.now() : null);
+            deviceCommandRepository.save(cmd);
+        }
 
-        DeviceCommand cmd = DeviceCommand.builder()
-                .commandId(commandUuid)
-                .classroom(classroom)
-                .targetType(targetNorm)
-                .action(actionNorm)
-                .issuedBy(user.getEmail())
-                .reason(String.format("Teacher control via AI tool: %s -> %s", targetNorm, actionNorm))
-                .status(affectedCount > 0 ? DeviceCommand.CommandStatus.ACKNOWLEDGED : DeviceCommand.CommandStatus.FAILED)
-                .issuedAt(now)
-                .dispatchedAt(now)
-                .acknowledgedAt(affectedCount > 0 ? now : null)
-                .build();
-        deviceCommandRepository.save(cmd);
-
-        // Durable Override (default 60 minutes) to prevent sensor automation flapping
-        DeviceOverride override = deviceOverrideService.setOverride(
-                classroom, targetNorm, actionNorm, user.getEmail(), "Manual control via JARVIS tools", 60);
-
-        // F. Audit Log Action
-        String auditDetails = String.format("User %s (%s) set %s to %s in %s. Devices affected: %d. Command: %s. Override until: %s.",
-                user.getEmail(), user.getRole(), targetNorm, actionNorm, classroom.getRoomNumber(), affectedCount, commandUuid, override.getExpiresAt());
-
+        String auditDetails = String.format(
+                "User %s (%s) set %s to %s in %s. Devices affected: %d. Command: %s. Status: %s. Override until: %s.",
+                actorEmail, actorRole, targetNorm, actionNorm, classroom.getRoomNumber(),
+                affectedCount, commandUuid, cmd.getStatus(),
+                override != null ? override.getExpiresAt() : "N/A");
         auditLogService.log("AI_DEVICE_CONTROL", "Classroom", classroom.getId(), auditDetails);
+
+        boolean hardwareVerified = (isRelayTarget && deliveryCoordinator != null)
+                ? cmd.getStatus() == DeviceCommand.CommandStatus.VERIFIED
+                : affectedCount > 0;
+        String verificationStatus = (isRelayTarget && deliveryCoordinator != null)
+                ? DeviceCommand.CommandStatus.VERIFIED.name()
+                : (affectedCount > 0 ? DeviceCommand.CommandStatus.ACKNOWLEDGED.name() : "NO_DEVICES_MATCHED");
 
         Map<String, Object> success = new LinkedHashMap<>();
         success.put("status", "SUCCESS");
         success.put("executed", true);
-        success.put("verified", affectedCount > 0);
-        success.put("verificationStatus", affectedCount > 0 ? "ACKNOWLEDGED" : "NO_DEVICES_MATCHED");
+        success.put("verified", hardwareVerified);
+        success.put("verificationStatus", verificationStatus);
         success.put("commandId", commandUuid);
         success.put("commandStatus", cmd.getStatus().name());
-        success.put("overrideActive", true);
-        success.put("overrideExpiresAt", override.getExpiresAt().toString());
-        success.put("message", String.format("Successfully turned %s %s in %s (Override active until %s).",
-                actionNorm, targetNorm, classroom.getRoomNumber(), override.getExpiresAt().toLocalTime().toString()));
+        success.put("overrideActive", override != null);
+        if (override != null && override.getExpiresAt() != null) {
+            success.put("overrideExpiresAt", override.getExpiresAt().toString());
+        }
+        success.put("message", (isRelayTarget && deliveryCoordinator != null)
+                ? String.format("Verified: %s in %s turned %s and acknowledged by ESP32.",
+                        targetNorm, classroom.getRoomNumber(), actionNorm)
+                : String.format("Successfully turned %s %s in %s%s.",
+                        actionNorm, targetNorm, classroom.getRoomNumber(),
+                        override != null ? " (Override active until " + override.getExpiresAt().toLocalTime() + ")" : ""));
         success.put("target", targetNorm);
         success.put("action", actionNorm);
         success.put("classroomId", classroom.getId());
@@ -472,6 +708,37 @@ public class ClassroomToolsService {
         success.put("timestamp", now.toString());
 
         return success;
+    }
+
+    private String normalizeTarget(String rawTarget) {
+        if ("LIGHTS".equals(rawTarget)) return "LIGHT";
+        if ("FANS".equals(rawTarget)) return "FAN";
+        if ("POWER".equals(rawTarget)) return "ALL";
+        return rawTarget;
+    }
+
+    private boolean isEsp32Online(Long classroomId, EnvironmentData latest, List<Device> classroomDevices) {
+        if (deliveryCoordinator != null && deliveryCoordinator.isEsp32Online(classroomId, esp32OnlineWindowSeconds)) {
+            return true;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (latest != null && latest.getRecordedAt() != null) {
+            long ageSec = Math.abs(Duration.between(latest.getRecordedAt(), now).getSeconds());
+            if (ageSec <= esp32OnlineWindowSeconds) {
+                return true;
+            }
+        }
+        if (classroomDevices != null) {
+            for (Device d : classroomDevices) {
+                if (d.getDeviceType() == Device.DeviceType.ESP32 && d.getStatus() == Device.DeviceStatus.ONLINE) {
+                    LocalDateTime seen = d.getLastHeartbeat() != null ? d.getLastHeartbeat() : d.getLastSeen();
+                    if (seen != null && Math.abs(Duration.between(seen, now).getSeconds()) <= esp32OnlineWindowSeconds) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

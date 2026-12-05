@@ -3,10 +3,13 @@ package com.finalYear.smartClassRoom.controller;
 import com.finalYear.smartClassRoom.ai.agent.DeviceAgent;
 import com.finalYear.smartClassRoom.ai.decision.AutomationDecisionResult;
 import com.finalYear.smartClassRoom.ai.decision.ClassroomAutomationEngine;
+import com.finalYear.smartClassRoom.ai.tools.CommandDeliveryCoordinator;
 import com.finalYear.smartClassRoom.dto.response.EnvironmentResponse;
 import com.finalYear.smartClassRoom.entity.Classroom;
+import com.finalYear.smartClassRoom.entity.DeviceCommand;
 import com.finalYear.smartClassRoom.entity.EnvironmentData;
 import com.finalYear.smartClassRoom.repository.ClassroomRepository;
+import com.finalYear.smartClassRoom.repository.DeviceCommandRepository;
 import com.finalYear.smartClassRoom.repository.EnvironmentDataRepository;
 import com.finalYear.smartClassRoom.websocket.FaceAgentSessionManager;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +36,12 @@ public class EnvironmentController {
 
     @Autowired(required = false)
     private FaceAgentSessionManager faceAgentSessionManager;
+
+    @Autowired(required = false)
+    private CommandDeliveryCoordinator commandDeliveryCoordinator;
+
+    @Autowired(required = false)
+    private DeviceCommandRepository deviceCommandRepository;
 
     /** Latest reading for every classroom */
     @GetMapping("/latest")
@@ -103,8 +112,8 @@ public class EnvironmentController {
 
         if (classroom == null) {
             return ResponseEntity.badRequest().body(new TelemetryIngestResponse(
-                    "ERROR: No active classroom found", null, "OFF", "OFF", false,
-                    "UNKNOWN", "UNKNOWN", null, null, "UNKNOWN", "UNKNOWN", "NOT_VERIFIED",
+                    "ERROR: No active classroom found", null, "OFF", "OFF", false, false,
+                    "UNKNOWN", "UNKNOWN", null, null, false, "UNKNOWN", "UNKNOWN", "NOT_VERIFIED",
                     null, "No classroom found", java.util.Collections.emptyList()));
         }
 
@@ -154,17 +163,52 @@ public class EnvironmentController {
 
         // Occupancy & camera status from in-memory engine state
         Long classroomId = classroom.getId();
+        if (commandDeliveryCoordinator != null) {
+            commandDeliveryCoordinator.recordEsp32Heartbeat(classroomId);
+            if (req.acknowledgedCommandId() != null && !req.acknowledgedCommandId().isBlank()) {
+                commandDeliveryCoordinator.recordAck(
+                        classroomId,
+                        req.acknowledgedCommandId(),
+                        req.fanStatus(),
+                        req.lightStatus(),
+                        Boolean.TRUE.equals(req.gpioVerified()),
+                        Boolean.TRUE.equals(req.gasLeak()) || (req.gasPpm() != null && req.gasPpm() >= 400.0),
+                        "Acknowledged inline with telemetry"
+                );
+            }
+        }
         String occupancyStatus = automationEngine.getOccupancyStatus(classroomId);
         Long vacancyCountdown  = automationEngine.getVacancyCountdown(classroomId);
         ClassroomAutomationEngine.CameraPresenceResult cam = automationEngine.getLastCameraPresence(classroomId);
-        String cameraStatus = (cam != null && cam.cameraConnected())
-                ? "ONLINE"
-                : (faceAgentSessionManager != null ? faceAgentSessionManager.getCameraStatus() : "UNKNOWN");
+        boolean agentConnected = (faceAgentSessionManager != null && faceAgentSessionManager.isAgentConnected())
+                || (cam != null && cam.agentConnected());
+        String cameraStatus;
+        if (cam != null && cam.cameraConnected()) {
+            cameraStatus = "CONNECTED";
+        } else if (cam != null && "CAMERA_UNAVAILABLE".equalsIgnoreCase(cam.presenceStatus())) {
+            cameraStatus = "CAMERA_UNAVAILABLE";
+        } else if (faceAgentSessionManager != null && !faceAgentSessionManager.isAgentConnected()) {
+            cameraStatus = "AGENT_DISCONNECTED";
+        } else {
+            cameraStatus = faceAgentSessionManager != null ? faceAgentSessionManager.getCameraStatus() : "UNKNOWN";
+        }
         String humanPresent = (cam != null && cam.cameraConnected())
-                ? (cam.humanPresent() ? "HUMAN_DETECTED" : "EMPTY")
-                : "UNKNOWN";
+                ? (cam.presenceStatus() != null ? cam.presenceStatus() : (cam.humanPresent() ? "HUMAN_PRESENT" : "EMPTY"))
+                : (cam != null && cam.errorReason() != null ? "CAMERA_UNAVAILABLE" : "UNKNOWN");
         String identityStatus = (cam != null && cam.knownPersonDetected()) ? "VERIFIED" : "NOT_VERIFIED";
-        Map<String, Object> latestCommand = DeviceAgent.getLatestCommand(classroomId);
+        Map<String, Object> latestCommand = commandDeliveryCoordinator != null
+                ? commandDeliveryCoordinator.getCommandForEsp32(classroomId)
+                : DeviceAgent.getLatestCommand(classroomId);
+        if (latestCommand != null && deviceCommandRepository != null && latestCommand.get("commandId") != null) {
+            String cmdIdStr = String.valueOf(latestCommand.get("commandId"));
+            deviceCommandRepository.findByCommandId(cmdIdStr).ifPresent(cmd -> {
+                if (cmd.getStatus() == DeviceCommand.CommandStatus.CREATED) {
+                    cmd.setStatus(DeviceCommand.CommandStatus.DISPATCHED);
+                    cmd.setDispatchedAt(java.time.LocalDateTime.now());
+                    deviceCommandRepository.save(cmd);
+                }
+            });
+        }
 
         // Latest decision summary for ESP32 serial monitor logging
         String decisionSummary = decisions.isEmpty() ? "No decisions" :
@@ -176,16 +220,61 @@ public class EnvironmentController {
                 activeFan,
                 activeLight,
                 gasEmergency,
+                Boolean.TRUE.equals(motion),
                 occupancyStatus,
                 occupancyStatus,
                 vacancyCountdown,
                 vacancyCountdown,
+                agentConnected,
                 cameraStatus,
                 humanPresent,
                 identityStatus,
                 latestCommand,
                 decisionSummary,
                 decisions
+        ));
+    }
+
+    /**
+     * Receives immediate physical execution & GPIO verification acknowledgment from ESP32.
+     */
+    @PostMapping("/ack")
+    public ResponseEntity<Map<String, Object>> acknowledgeCommand(@RequestBody Esp32AckRequest req) {
+        Long classroomId = req.classroomId() != null ? req.classroomId() : 1L;
+        boolean gpioOk = Boolean.TRUE.equals(req.gpioVerified());
+        boolean gasEmergency = Boolean.TRUE.equals(req.gasEmergency());
+
+        if (commandDeliveryCoordinator != null) {
+            commandDeliveryCoordinator.recordAck(
+                    classroomId,
+                    req.commandId(),
+                    req.fanStatus(),
+                    req.lightStatus(),
+                    gpioOk,
+                    gasEmergency,
+                    req.reason()
+            );
+        }
+
+        if (deviceCommandRepository != null && req.commandId() != null && !req.commandId().isBlank()) {
+            deviceCommandRepository.findByCommandId(req.commandId()).ifPresent(cmd -> {
+                java.time.LocalDateTime now = java.time.LocalDateTime.now();
+                if (gpioOk && !gasEmergency) {
+                    cmd.setStatus(DeviceCommand.CommandStatus.VERIFIED);
+                    cmd.setAcknowledgedAt(now);
+                    cmd.setVerifiedAt(now);
+                } else {
+                    cmd.setStatus(DeviceCommand.CommandStatus.FAILED);
+                    cmd.setErrorMessage(gasEmergency ? "Gas emergency blocked relay" : "GPIO verification failed");
+                }
+                deviceCommandRepository.save(cmd);
+            });
+        }
+
+        return ResponseEntity.ok(Map.of(
+                "status", (gpioOk && !gasEmergency) ? "VERIFIED" : "FAILED",
+                "commandId", req.commandId() != null ? req.commandId() : "",
+                "classroomId", classroomId
         ));
     }
 
@@ -296,7 +385,21 @@ public class EnvironmentController {
             String fanStatus,       // "ON" or "OFF"
             String lightStatus,     // "ON" or "OFF"
             Integer ldrRaw,         // Raw LDR ADC value
-            Boolean motionDetected  // PIR sensor direct boolean
+            Boolean motionDetected, // PIR sensor direct boolean
+            String acknowledgedCommandId,
+            Boolean gpioVerified
+    ) {}
+
+    public record Esp32AckRequest(
+            Long classroomId,
+            String commandId,
+            String device,
+            String action,
+            String fanStatus,
+            String lightStatus,
+            Boolean gpioVerified,
+            Boolean gasEmergency,
+            String reason
     ) {}
 
     public record TelemetryIngestResponse(
@@ -305,12 +408,14 @@ public class EnvironmentController {
             String fanStatus,               // "ON" or "OFF" → sets fan relay on ESP32
             String lightStatus,             // "ON" or "OFF" → sets light relay on ESP32
             boolean gasEmergency,           // true if gas leak detected
-            String occupancyStatus,         // "OCCUPIED", "COUNTDOWN", or "VACANT"
+            boolean motionDetected,         // current PIR motion flag
+            String occupancyStatus,         // "OCCUPIED", "COUNTDOWN", "VACANCY_PENDING", "UNKNOWN_CAMERA", "VACANT"
             String occupancyState,          // alias consumed by ESP32 firmware
-            Long vacancyCountdownSeconds,   // seconds remaining before VACANT (null if not in countdown)
+            Long vacancyCountdownSeconds,   // seconds remaining before timeout (null if not COUNTDOWN)
             Long countdownSeconds,          // alias consumed by ESP32 firmware
-            String cameraStatus,            // camera link / agent status
-            String humanPresent,            // HUMAN_DETECTED / EMPTY / UNKNOWN
+            boolean agentConnected,         // WebSocket agent connection status (separate from camera)
+            String cameraStatus,            // CONNECTED / CAMERA_UNAVAILABLE / AGENT_DISCONNECTED / UNKNOWN
+            String humanPresent,            // HUMAN_PRESENT / EMPTY / UNKNOWN / CAMERA_UNAVAILABLE
             String identityStatus,          // VERIFIED / NOT_VERIFIED
             Map<String, Object> latestCommand, // latest executed JARVIS command for ESP32 serial monitor
             String decisionSummary,         // human-readable automation summary for ESP32 serial log

@@ -29,4 +29,7 @@ public class AgentRequest {
 
     /** Extra metadata (e.g., student ID for personalised queries) */
     private Map<String, Object> metadata;
+
+    /** True only when SecurityContext holds a server-signed KioskPrincipal (ROLE_KIOSK). */
+    private boolean kioskAuthorized;
 }

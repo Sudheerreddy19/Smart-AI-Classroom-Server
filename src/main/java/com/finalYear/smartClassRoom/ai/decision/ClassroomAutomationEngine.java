@@ -10,9 +10,11 @@ import com.finalYear.smartClassRoom.repository.DeviceRepository;
 import com.finalYear.smartClassRoom.repository.EnvironmentDataRepository;
 import com.finalYear.smartClassRoom.service.AuditLogService;
 import com.finalYear.smartClassRoom.service.DeviceOverrideService;
+import jakarta.annotation.PostConstruct;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,10 +56,46 @@ public class ClassroomAutomationEngine {
             boolean knownPersonDetected,
             boolean unknownPersonDetected,
             double confidence,
-            Instant timestamp
+            Instant timestamp,
+            String presenceStatus,
+            String requestId,
+            int personCount,
+            boolean agentConnected,
+            String errorReason
     ) {
+        /** Backward-compatible 6-arg constructor for unit tests. */
+        public CameraPresenceResult(
+                boolean cameraConnected,
+                boolean humanPresent,
+                boolean knownPersonDetected,
+                boolean unknownPersonDetected,
+                double confidence,
+                Instant timestamp) {
+            this(
+                    cameraConnected,
+                    humanPresent,
+                    knownPersonDetected,
+                    unknownPersonDetected,
+                    confidence,
+                    timestamp,
+                    !cameraConnected ? "CAMERA_UNAVAILABLE" : (humanPresent ? "HUMAN_PRESENT" : "EMPTY"),
+                    null,
+                    humanPresent ? 1 : 0,
+                    cameraConnected,
+                    null
+            );
+        }
+
         public static CameraPresenceResult unavailable() {
-            return new CameraPresenceResult(false, false, false, false, 0.0, null);
+            return new CameraPresenceResult(
+                    false, false, false, false, 0.0, null,
+                    "CAMERA_UNAVAILABLE", null, 0, false, "Camera unavailable");
+        }
+
+        public static CameraPresenceResult unavailable(boolean agentConnected, String reason) {
+            return new CameraPresenceResult(
+                    false, false, false, false, 0.0, null,
+                    "CAMERA_UNAVAILABLE", null, 0, agentConnected, reason);
         }
     }
 
@@ -69,9 +107,11 @@ public class ClassroomAutomationEngine {
     /** Per-classroom occupancy tracking record. */
     private static class OccupancyTracker {
         OccupancyState state = OccupancyState.OCCUPIED; // default: assume occupied at startup
-        Instant vacancyStarted = null;                  // set when countdown begins
+        Instant vacancyStarted = null;                  // preserved from initial PIR HIGH->LOW
+        Instant lastCameraRetryAt = null;               // last post-timeout failed/unknown camera retry
         int consecutiveEmptyObservations = 0;
         Instant lastEmptyObservationTimestamp = null;
+        String lastEmptyRequestId = null;
         boolean lastMotionState = true;
         CameraPresenceResult lastCameraResult = CameraPresenceResult.unavailable();
 
@@ -97,11 +137,30 @@ public class ClassroomAutomationEngine {
     @Setter
     private Clock clock = Clock.systemDefaultZone();
 
-    @Setter
     private CameraPresenceProvider cameraPresenceProvider = classroomId -> CameraPresenceResult.unavailable();
 
+    @Autowired(required = false)
+    public void setCameraPresenceProvider(CameraPresenceProvider cameraPresenceProvider) {
+        if (cameraPresenceProvider != null) {
+            this.cameraPresenceProvider = cameraPresenceProvider;
+        }
+    }
+
+    @PostConstruct
+    void logConfigurationSummary() {
+        log.info("[AUTOMATION] Initialized ClassroomAutomationEngine: vacancyTimeout={}s | cameraRetry={}s | emptyConfirmations={} | cameraFreshness={}s | cameraProvider={}",
+                vacancyTimeoutSeconds, cameraRetrySeconds, requiredEmptyObservations, cameraFreshnessSeconds,
+                cameraPresenceProvider.getClass().getSimpleName());
+    }
+
+    @Value("${app.automation.empty-confirmation-count:2}")
     @Getter @Setter private int requiredEmptyObservations = 2;
+
+    @Value("${app.automation.camera-freshness-seconds:30}")
     @Getter @Setter private long cameraFreshnessSeconds = 30;
+
+    @Value("${app.automation.camera-retry-seconds:30}")
+    @Getter @Setter private long cameraRetrySeconds = 30;
 
     // ── In-memory state maps ──────────────────────────────────────────────────
     /** Key: "{classroomId}_{deviceType}" → Instant of last state change (anti-flapping) */
@@ -139,17 +198,18 @@ public class ClassroomAutomationEngine {
     // ── Public occupancy query methods (for dashboard / controller) ───────────
 
     /**
-     * Returns "OCCUPIED", "COUNTDOWN", or "VACANT" for the given classroom.
-     * Returns "OCCUPIED" by default if no telemetry has been received yet.
+     * Returns current occupancy state for the given classroom.
+     * Returns "UNKNOWN" conservatively before any fresh telemetry is evaluated.
      */
     public String getOccupancyStatus(Long classroomId) {
         OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
-        if (tracker == null) return "OCCUPIED";
+        if (tracker == null) return "UNKNOWN";
         return tracker.state.name();
     }
 
     /**
-     * Returns seconds remaining in the vacancy countdown, or null if not in COUNTDOWN state.
+     * Returns seconds remaining in the vacancy countdown (>= 0) when state is COUNTDOWN,
+     * or null when no countdown is active.
      */
     public Long getVacancyCountdown(Long classroomId) {
         OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
@@ -164,6 +224,11 @@ public class ClassroomAutomationEngine {
     public CameraPresenceResult getLastCameraPresence(Long classroomId) {
         OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
         return tracker != null ? tracker.lastCameraResult : CameraPresenceResult.unavailable();
+    }
+
+    public Instant getVacancyStarted(Long classroomId) {
+        OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
+        return tracker != null ? tracker.vacancyStarted : null;
     }
 
     // ── Primary evaluation entry point ────────────────────────────────────────
@@ -239,33 +304,44 @@ public class ClassroomAutomationEngine {
         boolean motionDetected = Boolean.TRUE.equals(data.getMotionDetected())
                 || "ACTIVE".equalsIgnoreCase(data.getRoomState());
 
-        OccupancyTracker tracker = occupancyTrackerMap.computeIfAbsent(classroomId, id -> new OccupancyTracker());
+        OccupancyTracker tracker = occupancyTrackerMap.computeIfAbsent(
+                classroomId, id -> reconstructTrackerFromPersistence(classroom, data, now));
+
+        String previousOccState = tracker.state.name();
+        boolean prevMotion = tracker.lastMotionState;
+        log.info("[PIR] Classroom ID: {} | Previous state: {} | Current state: {}",
+                classroomId, prevMotion ? "HIGH" : "LOW", motionDetected ? "HIGH" : "LOW");
 
         if (motionDetected) {
             if (!tracker.lastMotionState) {
                 // PIR LOW -> HIGH transition: trigger immediate camera check (telemetry & visibility)
+                log.info("[PIR] Transition: LOW -> HIGH (classroom={})", classroom.getRoomNumber());
                 CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
                 tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
+                logCameraResultSummary(cam);
             }
             tracker.lastMotionState = true;
             // Motion detected → classroom is OCCUPIED; reset any countdown
             if (tracker.state != OccupancyState.OCCUPIED) {
-                log.info("Classroom {} — motion detected, restoring OCCUPIED state (was {})",
-                        classroom.getRoomNumber(), tracker.state);
+                log.info("[VACANCY] Timer reset reason: PIR motion detected (was={}) | classroom={}",
+                        tracker.state, classroom.getRoomNumber());
                 auditLogService.log("PIR_MOTION", "Classroom", classroomId,
                         "PIR motion detected — classroom marked OCCUPIED, normal automation restored.");
             }
             tracker.state = OccupancyState.OCCUPIED;
             tracker.vacancyStarted = null;
+            tracker.lastCameraRetryAt = null;
             tracker.consecutiveEmptyObservations = 0;
             tracker.lastEmptyObservationTimestamp = null;
+            tracker.lastEmptyRequestId = null;
 
+            log.info("[VACANCY] Empty observation count: 0 | Final occupancy state: OCCUPIED");
             results.add(new AutomationDecisionResult(
                     "PIR_OCCUPANCY",
                     "OCCUPANCY",
                     "OCCUPIED",
                     AutomationDecisionStatus.NO_ACTION_REQUIRED,
-                    "OCCUPIED",
+                    previousOccState,
                     "OCCUPIED",
                     "Motion detected — classroom is OCCUPIED. Normal temp/LDR automation active.",
                     snapshot,
@@ -274,39 +350,58 @@ public class ClassroomAutomationEngine {
             ));
 
         } else {
+            boolean wasHigh = tracker.lastMotionState;
             tracker.lastMotionState = false;
-            // No motion detected
-            if (tracker.state == OccupancyState.OCCUPIED) {
-                // Transition: OCCUPIED → COUNTDOWN (immediate camera check; never turns devices OFF immediately)
+
+            // Transition HIGH -> LOW from any occupied state: start 600s inactivity countdown & trigger immediate camera check
+            if ((wasHigh && (tracker.state == OccupancyState.OCCUPIED
+                    || tracker.state == OccupancyState.OCCUPIED_CAMERA_KNOWN
+                    || tracker.state == OccupancyState.OCCUPIED_CAMERA_UNKNOWN))
+                    || tracker.state == OccupancyState.OCCUPIED) {
                 tracker.state = OccupancyState.COUNTDOWN;
                 tracker.vacancyStarted = now;
+                tracker.lastCameraRetryAt = null;
                 tracker.consecutiveEmptyObservations = 0;
                 tracker.lastEmptyObservationTimestamp = null;
+                tracker.lastEmptyRequestId = null;
+
+                log.info("[PIR] Transition: HIGH -> LOW (classroom={})", classroom.getRoomNumber());
+                log.info("[VACANCY] Timer started: true | Started timestamp: {} | timeout={}s",
+                        tracker.vacancyStarted, vacancyTimeoutSeconds);
                 CameraPresenceResult camCheck = cameraPresenceProvider.checkPresence(classroomId);
                 tracker.lastCameraResult = camCheck != null ? camCheck : CameraPresenceResult.unavailable();
-                log.info("Classroom {} — no motion, starting {}-second vacancy countdown.",
-                        classroom.getRoomNumber(), vacancyTimeoutSeconds);
+                logCameraResultSummary(camCheck);
                 auditLogService.log("PIR_COUNTDOWN_START", "Classroom", classroomId,
                         String.format("No PIR motion — starting %d-second vacancy countdown.", vacancyTimeoutSeconds));
             }
 
-            if (tracker.state == OccupancyState.COUNTDOWN || tracker.state == OccupancyState.UNKNOWN_CAMERA || tracker.state == OccupancyState.OCCUPIED_CAMERA_UNKNOWN) {
-                long elapsed = (tracker.vacancyStarted != null)
-                        ? Duration.between(tracker.vacancyStarted, now).getSeconds()
-                        : 0;
-                long remaining = vacancyTimeoutSeconds - elapsed;
+            if (tracker.state == OccupancyState.OCCUPIED_CAMERA_UNKNOWN
+                    || tracker.state == OccupancyState.OCCUPIED_CAMERA_KNOWN) {
+                // Human was detected via camera on prior post; subsequent LOW resumes countdown window from that reset timestamp
+                tracker.state = OccupancyState.COUNTDOWN;
+            }
 
-                if (remaining > 0) {
+            if (tracker.state == OccupancyState.COUNTDOWN
+                    || tracker.state == OccupancyState.VACANCY_PENDING
+                    || tracker.state == OccupancyState.UNKNOWN_CAMERA) {
+                if (tracker.vacancyStarted == null) {
+                    tracker.vacancyStarted = now;
+                }
+                long elapsed = Duration.between(tracker.vacancyStarted, now).getSeconds();
+                long remaining = vacancyTimeoutSeconds - elapsed;
+                log.info("[VACANCY] Started timestamp: {} | Elapsed seconds: {} | Remaining seconds: {}",
+                        tracker.vacancyStarted, elapsed, Math.max(0L, remaining));
+
+                if (remaining > 0 && tracker.state == OccupancyState.COUNTDOWN) {
                     String countdownMsg = String.format(
                             "No motion — vacancy countdown: %d/%d seconds elapsed, %d seconds remaining.",
                             elapsed, vacancyTimeoutSeconds, remaining);
-                    log.debug(countdownMsg);
                     results.add(new AutomationDecisionResult(
                             "PIR_OCCUPANCY",
                             "OCCUPANCY",
                             "COUNTDOWN",
                             AutomationDecisionStatus.NO_ACTION_REQUIRED,
-                            "COUNTDOWN",
+                            previousOccState,
                             "COUNTDOWN",
                             countdownMsg,
                             snapshot,
@@ -314,37 +409,130 @@ public class ClassroomAutomationEngine {
                             false
                     ));
                 } else {
-                    CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
-                    tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
-                    boolean fresh = cam != null && cam.cameraConnected() && cam.timestamp() != null
-                            && Math.abs(Duration.between(cam.timestamp(), now).getSeconds()) <= cameraFreshnessSeconds;
-                    if (!fresh) {
-                        tracker.state = OccupancyState.UNKNOWN_CAMERA;
-                        tracker.vacancyStarted = now;
-                        tracker.consecutiveEmptyObservations = 0;
-                        tracker.lastEmptyObservationTimestamp = null;
-                        log.warn("Classroom {} — camera unavailable/stale after {}s PIR inactivity; keeping devices ON.",
-                                classroom.getRoomNumber(), vacancyTimeoutSeconds);
-                    } else if (cam.humanPresent()) {
-                        tracker.state = OccupancyState.OCCUPIED_CAMERA_UNKNOWN;
-                        tracker.vacancyStarted = now;
-                        tracker.consecutiveEmptyObservations = 0;
-                        tracker.lastEmptyObservationTimestamp = null;
-                        log.info("Classroom {} — camera detected human presence; resetting inactivity timer.",
-                                classroom.getRoomNumber());
+                    boolean waitingForRetryWindow = (tracker.state == OccupancyState.UNKNOWN_CAMERA)
+                            && tracker.lastCameraRetryAt != null
+                            && Duration.between(tracker.lastCameraRetryAt, now).getSeconds() < cameraRetrySeconds;
+
+                    if (waitingForRetryWindow) {
+                        long sinceRetry = Duration.between(tracker.lastCameraRetryAt, now).getSeconds();
+                        String retryMsg = String.format(
+                                "Camera unavailable/uncertain — preserving vacancyStarted=%s, retrying in %ds.",
+                                tracker.vacancyStarted, Math.max(0L, cameraRetrySeconds - sinceRetry));
+                        log.info("[VACANCY] {}", retryMsg);
+                        results.add(new AutomationDecisionResult(
+                                "PIR_OCCUPANCY",
+                                "OCCUPANCY",
+                                "UNKNOWN_CAMERA",
+                                AutomationDecisionStatus.INSUFFICIENT_DATA,
+                                previousOccState,
+                                "UNKNOWN_CAMERA",
+                                retryMsg,
+                                snapshot,
+                                LocalDateTime.now(clock),
+                                false
+                        ));
                     } else {
-                        if (tracker.lastEmptyObservationTimestamp == null
-                                || !cam.timestamp().equals(tracker.lastEmptyObservationTimestamp)) {
-                            tracker.lastEmptyObservationTimestamp = cam.timestamp();
-                            tracker.consecutiveEmptyObservations += 1;
-                        }
-                        if (tracker.consecutiveEmptyObservations >= requiredEmptyObservations) {
-                            tracker.state = OccupancyState.VACANT;
-                            log.info("Classroom {} — vacancy confirmed after {} consecutive fresh empty observations. Marking VACANT.",
-                                    classroom.getRoomNumber(), tracker.consecutiveEmptyObservations);
-                            auditLogService.log("PIR_VACANT", "Classroom", classroomId,
-                                    String.format("Classroom marked VACANT after %d seconds without motion and camera confirmation.",
-                                            vacancyTimeoutSeconds));
+                        CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
+                        tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
+                        logCameraResultSummary(cam);
+
+                        boolean fresh = cam != null
+                                && cam.cameraConnected()
+                                && cam.timestamp() != null
+                                && Math.abs(Duration.between(cam.timestamp(), now).getSeconds()) <= cameraFreshnessSeconds;
+
+                        String presenceStatus = (cam != null && cam.presenceStatus() != null)
+                                ? cam.presenceStatus().trim().toUpperCase(Locale.ROOT)
+                                : "CAMERA_UNAVAILABLE";
+
+                        if (!fresh || "CAMERA_UNAVAILABLE".equals(presenceStatus) || "UNKNOWN".equals(presenceStatus)) {
+                            // CRITICAL: NEVER overwrite tracker.vacancyStarted here! Keep original inactivity start intact.
+                            tracker.state = OccupancyState.UNKNOWN_CAMERA;
+                            tracker.lastCameraRetryAt = now;
+                            tracker.consecutiveEmptyObservations = 0;
+                            tracker.lastEmptyObservationTimestamp = null;
+                            tracker.lastEmptyRequestId = null;
+                            log.warn("[VACANCY] Camera {} after {}s inactivity (preserving original vacancyStarted={}); next retry in {}s. Final occupancy state: UNKNOWN_CAMERA",
+                                    !fresh ? "unavailable/stale" : "uncertain",
+                                    vacancyTimeoutSeconds, tracker.vacancyStarted, cameraRetrySeconds);
+                            results.add(new AutomationDecisionResult(
+                                    "PIR_OCCUPANCY",
+                                    "OCCUPANCY",
+                                    "UNKNOWN_CAMERA",
+                                    AutomationDecisionStatus.INSUFFICIENT_DATA,
+                                    previousOccState,
+                                    "UNKNOWN_CAMERA",
+                                    "Camera verification unavailable/uncertain — preserving safe device states.",
+                                    snapshot,
+                                    LocalDateTime.now(clock),
+                                    false
+                            ));
+                        } else if (cam.humanPresent() || "HUMAN_PRESENT".equals(presenceStatus)) {
+                            tracker.vacancyStarted = now;
+                            tracker.lastCameraRetryAt = null;
+                            tracker.consecutiveEmptyObservations = 0;
+                            tracker.lastEmptyObservationTimestamp = null;
+                            tracker.lastEmptyRequestId = null;
+                            tracker.state = cam.knownPersonDetected()
+                                    ? OccupancyState.OCCUPIED
+                                    : OccupancyState.OCCUPIED_CAMERA_UNKNOWN;
+                            log.info("[VACANCY] Timer reset reason: Camera detected human presence (known={}) | Final occupancy state: {}",
+                                    cam.knownPersonDetected(), tracker.state);
+                            results.add(new AutomationDecisionResult(
+                                    "PIR_OCCUPANCY",
+                                    "OCCUPANCY",
+                                    tracker.state.name(),
+                                    AutomationDecisionStatus.NO_ACTION_REQUIRED,
+                                    previousOccState,
+                                    tracker.state.name(),
+                                    "Camera detected human presence — classroom occupied, vacancy timer reset.",
+                                    snapshot,
+                                    LocalDateTime.now(clock),
+                                    false
+                            ));
+                        } else {
+                            // Fresh valid EMPTY observation
+                            boolean sameTimestamp = tracker.lastEmptyObservationTimestamp != null
+                                    && cam.timestamp().equals(tracker.lastEmptyObservationTimestamp);
+                            boolean sameRequestId = tracker.lastEmptyRequestId != null
+                                    && cam.requestId() != null
+                                    && !cam.requestId().isBlank()
+                                    && cam.requestId().equals(tracker.lastEmptyRequestId);
+
+                            boolean duplicate = sameTimestamp || sameRequestId;
+                            if (!duplicate) {
+                                tracker.lastEmptyObservationTimestamp = cam.timestamp();
+                                tracker.lastEmptyRequestId = cam.requestId();
+                                tracker.consecutiveEmptyObservations += 1;
+                            }
+                            log.info("[VACANCY] Empty observation count: {} | Duplicate observation: {}",
+                                    tracker.consecutiveEmptyObservations, duplicate);
+
+                            if (tracker.consecutiveEmptyObservations >= requiredEmptyObservations) {
+                                tracker.state = OccupancyState.VACANT;
+                                tracker.lastCameraRetryAt = null;
+                                log.info("[VACANCY] Final occupancy state: VACANT (confirmed after {} distinct empty observations)",
+                                        tracker.consecutiveEmptyObservations);
+                                auditLogService.log("PIR_VACANT", "Classroom", classroomId,
+                                        String.format("Classroom marked VACANT after %d seconds without motion and %d camera confirmations.",
+                                                vacancyTimeoutSeconds, tracker.consecutiveEmptyObservations));
+                            } else {
+                                tracker.state = OccupancyState.VACANCY_PENDING;
+                                tracker.lastCameraRetryAt = null;
+                                log.info("[VACANCY] Final occupancy state: VACANCY_PENDING (awaiting second distinct empty observation)");
+                                results.add(new AutomationDecisionResult(
+                                        "PIR_OCCUPANCY",
+                                        "OCCUPANCY",
+                                        "VACANCY_PENDING",
+                                        AutomationDecisionStatus.NO_ACTION_REQUIRED,
+                                        previousOccState,
+                                        "VACANCY_PENDING",
+                                        "First empty camera observation recorded — awaiting second distinct confirmation.",
+                                        snapshot,
+                                        LocalDateTime.now(clock),
+                                        false
+                                ));
+                            }
                         }
                     }
                 }
@@ -372,7 +560,7 @@ public class ClassroomAutomationEngine {
                         "FAN+LIGHT",
                         "OFF",
                         AutomationDecisionStatus.EXECUTION_SUCCESS,
-                        "UNKNOWN",
+                        previousOccState,
                         "OFF",
                         vacantMsg,
                         snapshot,
@@ -380,20 +568,110 @@ public class ClassroomAutomationEngine {
                         true
                 ));
 
+                log.info("[DEVICE] Desired fan: OFF | Desired light: OFF | Decision reason: Confirmed vacancy shutdown");
                 // RETURN EARLY — temp/LDR automation is blocked while VACANT
                 return results;
             }
         }
 
         // ── PRIORITY 4: Temperature-Based Fan Control ──────────────────────────
-        // Only reached when classroom is OCCUPIED or in COUNTDOWN
-        results.add(evaluateFanPolicy(classroom, data, now, snapshot));
+        // Reached when classroom is OCCUPIED, COUNTDOWN, VACANCY_PENDING, or UNKNOWN_CAMERA
+        AutomationDecisionResult fanRes = evaluateFanPolicy(classroom, data, now, snapshot);
+        results.add(fanRes);
 
         // ── PRIORITY 5: LDR-Based Light Control ───────────────────────────────
-        // Only reached when classroom is OCCUPIED or in COUNTDOWN
-        results.add(evaluateLightPolicy(classroom, data, now, snapshot));
+        AutomationDecisionResult lightRes = evaluateLightPolicy(classroom, data, now, snapshot);
+        results.add(lightRes);
+
+        log.info("[DEVICE] Desired fan: {} | Desired light: {} | Decision reason: {} / {}",
+                data.getFanStatus() != null ? data.getFanStatus() : fanRes.newState(),
+                data.getLightStatus() != null ? data.getLightStatus() : lightRes.newState(),
+                fanRes.reason(), lightRes.reason());
 
         return results;
+    }
+
+    private OccupancyTracker reconstructTrackerFromPersistence(
+            Classroom classroom, EnvironmentData currentData, Instant now) {
+        OccupancyTracker tracker = new OccupancyTracker();
+        try {
+            List<EnvironmentData> history = environmentDataRepository.findByClassroomOrderByRecordedAtAsc(classroom);
+            if (history == null || history.isEmpty()) {
+                return tracker;
+            }
+
+            List<EnvironmentData> prior = new ArrayList<>();
+            for (EnvironmentData d : history) {
+                if (d == null || d.getRecordedAt() == null) continue;
+                if (currentData.getId() != null && currentData.getId().equals(d.getId())) continue;
+                Instant dInst = d.getRecordedAt().atZone(clock.getZone()).toInstant();
+                if (!dInst.isAfter(now)) {
+                    prior.add(d);
+                }
+            }
+            if (prior.isEmpty()) {
+                return tracker;
+            }
+
+            EnvironmentData lastDb = prior.get(prior.size() - 1);
+            Instant lastDbInst = lastDb.getRecordedAt().atZone(clock.getZone()).toInstant();
+            long ageSeconds = Duration.between(lastDbInst, now).getSeconds();
+
+            if (ageSeconds > maxFreshnessSeconds) {
+                log.info("[VACANCY] Persisted telemetry for classroom {} is stale ({}s > {}s); starting conservative fresh state.",
+                        classroom.getRoomNumber(), ageSeconds, maxFreshnessSeconds);
+                return tracker;
+            }
+
+            boolean lastDbMotion = Boolean.TRUE.equals(lastDb.getMotionDetected())
+                    || "ACTIVE".equalsIgnoreCase(lastDb.getRoomState());
+            if (lastDbMotion) {
+                tracker.state = OccupancyState.OCCUPIED;
+                tracker.lastMotionState = true;
+                return tracker;
+            }
+
+            // Walk backwards across fresh contiguous LOW records to find the original PIR HIGH->LOW timestamp
+            Instant earliestLow = lastDbInst;
+            Instant nextInst = lastDbInst;
+            for (int i = prior.size() - 2; i >= 0; i--) {
+                EnvironmentData prev = prior.get(i);
+                Instant prevInst = prev.getRecordedAt().atZone(clock.getZone()).toInstant();
+                boolean prevMotion = Boolean.TRUE.equals(prev.getMotionDetected())
+                        || "ACTIVE".equalsIgnoreCase(prev.getRoomState());
+                long gap = Duration.between(prevInst, nextInst).getSeconds();
+                if (prevMotion || gap > maxFreshnessSeconds) {
+                    break;
+                }
+                earliestLow = prevInst;
+                nextInst = prevInst;
+            }
+
+            tracker.state = OccupancyState.COUNTDOWN;
+            tracker.vacancyStarted = earliestLow;
+            tracker.lastMotionState = false;
+            log.info("[VACANCY] Reconstructed inactivity timer after startup for classroom {}: started={}, elapsed={}s",
+                    classroom.getRoomNumber(), earliestLow, Duration.between(earliestLow, now).getSeconds());
+            return tracker;
+        } catch (Exception e) {
+            log.warn("[VACANCY] Could not reconstruct timer from persistence: {}", e.getMessage());
+            return tracker;
+        }
+    }
+
+    private void logCameraResultSummary(CameraPresenceResult cam) {
+        if (cam == null) {
+            log.info("[CAMERA] Observation timestamp: null | Freshness: UNAVAILABLE | Human present: UNKNOWN | Person count: 0 | Detection confidence: 0.0");
+            return;
+        }
+        String freshness = (cam.cameraConnected() && cam.timestamp() != null
+                && Math.abs(Duration.between(cam.timestamp(), clock.instant()).getSeconds()) <= cameraFreshnessSeconds)
+                ? "FRESH"
+                : "STALE_OR_UNAVAILABLE";
+        log.info("[CAMERA] Observation timestamp: {} | Freshness: {} | Human present: {} | Person count: {} | Detection confidence: {}",
+                cam.timestamp(), freshness,
+                cam.presenceStatus() != null ? cam.presenceStatus() : (cam.humanPresent() ? "HUMAN_PRESENT" : "UNKNOWN"),
+                cam.personCount(), cam.confidence());
     }
 
     // ── Policy: Temperature-Based Fan Control ─────────────────────────────────

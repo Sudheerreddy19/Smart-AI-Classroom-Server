@@ -82,13 +82,21 @@ public class ClassroomToolsController {
 
     @PostMapping("/control")
     public ResponseEntity<Map<String, Object>> controlDevice(@RequestBody Map<String, Object> body) {
-        User currentUser = resolveCurrentUser();
+        com.finalYear.smartClassRoom.config.KioskPrincipal kiosk = resolveKioskPrincipal();
         Long classroomId = parseLong(body.get("classroomId"));
         String target = (String) body.get("target");
         String action = (String) body.get("action");
         boolean confirmed = parseBoolean(body.get("confirmed"));
+        String originalSpeech = body.get("originalSpeech") != null ? String.valueOf(body.get("originalSpeech")) : null;
 
-        Map<String, Object> result = toolsService.executeDeviceControl(classroomId, target, action, confirmed, currentUser);
+        Map<String, Object> result;
+        if (kiosk != null) {
+            result = toolsService.executeDeviceControlForKiosk(classroomId, target, action, true, kiosk, originalSpeech);
+        } else {
+            User currentUser = resolveCurrentUser();
+            result = toolsService.executeDeviceControl(classroomId, target, action, confirmed, currentUser);
+        }
+
         if ("FORBIDDEN".equals(result.get("status"))) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(result);
         }
@@ -97,12 +105,19 @@ public class ClassroomToolsController {
 
     @PostMapping("/execute")
     public ResponseEntity<Map<String, Object>> executeTool(@RequestBody Map<String, Object> request) {
-        User currentUser = resolveCurrentUser();
         String toolName = (String) request.get("tool");
         @SuppressWarnings("unchecked")
         Map<String, Object> arguments = (Map<String, Object>) request.get("arguments");
 
-        Map<String, Object> result = dispatcher.dispatch(toolName, arguments, currentUser);
+        com.finalYear.smartClassRoom.config.KioskPrincipal kiosk = resolveKioskPrincipal();
+        Map<String, Object> result;
+        if (kiosk != null) {
+            result = dispatcher.dispatchForKiosk(toolName, arguments, kiosk);
+        } else {
+            User currentUser = resolveCurrentUser();
+            result = dispatcher.dispatch(toolName, arguments, currentUser);
+        }
+
         if ("FORBIDDEN".equals(result.get("status"))) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(result);
         }
@@ -110,6 +125,16 @@ public class ClassroomToolsController {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+    private com.finalYear.smartClassRoom.config.KioskPrincipal resolveKioskPrincipal() {
+        try {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof com.finalYear.smartClassRoom.config.KioskPrincipal kiosk) {
+                return kiosk;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     private User resolveCurrentUser() {
         try {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();

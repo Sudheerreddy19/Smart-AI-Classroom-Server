@@ -29,10 +29,16 @@ public class FaceAgentSessionManager {
     private volatile String cameraStatus = "UNKNOWN";
 
     @Getter
+    private volatile boolean cameraConnected = false;
+
+    @Getter
     private volatile String cameraMessage = "";
 
     // Pending capture jobs: jobId -> CompletableFuture<Map<String, Object>>
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pendingJobs = new ConcurrentHashMap<>();
+
+    // Pending camera presence RPC checks: requestId -> CompletableFuture<Map<String, Object>>
+    private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pendingPresenceChecks = new ConcurrentHashMap<>();
 
     public synchronized void registerSession(WebSocketSession session, String agentId) {
         if (this.agentSession != null && this.agentSession.isOpen() && !this.agentSession.getId().equals(session.getId())) {
@@ -47,6 +53,9 @@ public class FaceAgentSessionManager {
         this.agentSession = session;
         this.agentId = agentId;
         this.lastHeartbeat = Instant.now();
+        // Reset stale camera connection state until camera explicitly reports healthy
+        this.cameraConnected = false;
+        this.cameraStatus = "UNKNOWN";
         log.info("[AGENT-WS] Python AI Agent registered successfully: agentId={}, sessionId={}", agentId, session.getId());
     }
 
@@ -55,6 +64,7 @@ public class FaceAgentSessionManager {
             log.warn("[AGENT-WS] Python AI Agent disconnected: agentId={}, sessionId={}", agentId, session.getId());
             this.agentSession = null;
             this.agentId = null;
+            this.cameraConnected = false;
             this.cameraStatus = "DISCONNECTED";
             this.cameraMessage = "Python agent disconnected";
 
@@ -65,6 +75,21 @@ public class FaceAgentSessionManager {
                         future.completeExceptionally(new IllegalStateException("Python agent disconnected during capture job"))
                 );
                 pendingJobs.clear();
+            }
+
+            if (!pendingPresenceChecks.isEmpty()) {
+                log.warn("[AGENT-WS] Cancelling {} pending presence checks due to agent disconnection",
+                        pendingPresenceChecks.size());
+                pendingPresenceChecks.forEach((reqId, future) ->
+                        future.complete(Map.of(
+                                "requestId", reqId,
+                                "agentConnected", false,
+                                "cameraConnected", false,
+                                "presenceStatus", "CAMERA_UNAVAILABLE",
+                                "error", "Python agent disconnected before replying"
+                        ))
+                );
+                pendingPresenceChecks.clear();
             }
         }
     }
@@ -88,7 +113,119 @@ public class FaceAgentSessionManager {
     public void updateCameraStatus(String status, String message) {
         this.cameraStatus = status != null ? status : "UNKNOWN";
         this.cameraMessage = message != null ? message : "";
-        log.debug("[AGENT-WS] Camera status updated: {} — {}", this.cameraStatus, this.cameraMessage);
+        if ("OPEN".equalsIgnoreCase(this.cameraStatus) || "CONNECTED".equalsIgnoreCase(this.cameraStatus)) {
+            this.cameraConnected = true;
+        } else if ("ERROR".equalsIgnoreCase(this.cameraStatus)
+                || "DISCONNECTED".equalsIgnoreCase(this.cameraStatus)
+                || "CAMERA_UNAVAILABLE".equalsIgnoreCase(this.cameraStatus)) {
+            this.cameraConnected = false;
+        }
+        log.debug("[AGENT-WS] Camera status updated: {} (connected={}) — {}",
+                this.cameraStatus, this.cameraConnected, this.cameraMessage);
+    }
+
+    /**
+     * Dispatches a correlated PRESENCE_CHECK RPC to the connected Python camera agent
+     * over the authenticated WebSocket without holding locks while awaiting the response.
+     */
+    public Map<String, Object> dispatchPresenceCheck(Long classroomId, long timeoutSeconds) {
+        WebSocketSession session = this.agentSession;
+        if (session == null || !session.isOpen()) {
+            return Map.of(
+                    "agentConnected", false,
+                    "cameraConnected", false,
+                    "presenceStatus", "CAMERA_UNAVAILABLE",
+                    "error", "Python camera agent is not connected"
+            );
+        }
+
+        String requestId = "pres-" + java.util.UUID.randomUUID();
+        CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
+        pendingPresenceChecks.put(requestId, future);
+
+        try {
+            Map<String, Object> payload = Map.of(
+                    "type", "PRESENCE_CHECK",
+                    "requestId", requestId,
+                    "classroomId", classroomId != null ? classroomId : 1L,
+                    "requestTimestamp", Instant.now().toString()
+            );
+            String json = objectMapper.writeValueAsString(payload);
+            synchronized (session) {
+                if (!session.isOpen()) {
+                    pendingPresenceChecks.remove(requestId);
+                    return Map.of(
+                            "requestId", requestId,
+                            "agentConnected", false,
+                            "cameraConnected", false,
+                            "presenceStatus", "CAMERA_UNAVAILABLE",
+                            "error", "WebSocket session closed before PRESENCE_CHECK dispatch"
+                    );
+                }
+                session.sendMessage(new TextMessage(json));
+            }
+            long boundedTimeout = timeoutSeconds > 0 ? timeoutSeconds : 5L;
+            return future.get(boundedTimeout, TimeUnit.SECONDS);
+        } catch (TimeoutException te) {
+            log.warn("[CAMERA] PRESENCE_CHECK timed out after {}s for requestId={}", timeoutSeconds, requestId);
+            return Map.of(
+                    "requestId", requestId,
+                    "agentConnected", true,
+                    "cameraConnected", false,
+                    "presenceStatus", "CAMERA_UNAVAILABLE",
+                    "error", "PRESENCE_CHECK timed out after " + timeoutSeconds + "s"
+            );
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return Map.of(
+                    "requestId", requestId,
+                    "agentConnected", isAgentConnected(),
+                    "cameraConnected", false,
+                    "presenceStatus", "CAMERA_UNAVAILABLE",
+                    "error", "Interrupted while waiting for PRESENCE_RESULT"
+            );
+        } catch (Exception e) {
+            log.error("[CAMERA] PRESENCE_CHECK dispatch failed for requestId={}: {}", requestId, e.getMessage());
+            return Map.of(
+                    "requestId", requestId,
+                    "agentConnected", isAgentConnected(),
+                    "cameraConnected", false,
+                    "presenceStatus", "CAMERA_UNAVAILABLE",
+                    "error", "Dispatch failure: " + e.getMessage()
+            );
+        } finally {
+            pendingPresenceChecks.remove(requestId);
+        }
+    }
+
+    public void completePresenceCheck(Map<String, Object> result) {
+        if (result == null) {
+            return;
+        }
+        Object reqIdObj = result.get("requestId");
+        String requestId = reqIdObj != null ? String.valueOf(reqIdObj).trim() : "";
+        if (requestId.isBlank()) {
+            log.warn("[CAMERA] Ignored PRESENCE_RESULT missing requestId");
+            return;
+        }
+
+        CompletableFuture<Map<String, Object>> future = pendingPresenceChecks.remove(requestId);
+        if (future == null) {
+            log.debug("[CAMERA] Ignored duplicate or late PRESENCE_RESULT for requestId={}", requestId);
+            return;
+        }
+
+        boolean camConn = Boolean.TRUE.equals(result.get("cameraConnected"));
+        this.cameraConnected = camConn;
+        String status = result.get("presenceStatus") != null
+                ? String.valueOf(result.get("presenceStatus"))
+                : (camConn ? "CONNECTED" : "CAMERA_UNAVAILABLE");
+        this.cameraStatus = camConn ? "CONNECTED" : "CAMERA_UNAVAILABLE";
+        this.cameraMessage = status;
+
+        java.util.Map<String, Object> copy = new java.util.HashMap<>(result);
+        copy.put("agentConnected", isAgentConnected());
+        future.complete(copy);
     }
 
     public CompletableFuture<Map<String, Object>> dispatchJob(Map<String, Object> jobPayload, long timeoutSeconds) {

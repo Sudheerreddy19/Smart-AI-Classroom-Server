@@ -48,8 +48,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
 
         final String authHeader = request.getHeader("Authorization");
+        final String kioskHeader = request.getHeader("X-Jarvis-Kiosk-Token");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            authenticateKioskIfPresent(request, kioskHeader);
             filterChain.doFilter(request, response);
             return;
         }
@@ -99,6 +101,32 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void authenticateKioskIfPresent(HttpServletRequest request, String kioskToken) {
+        if (kioskToken == null || kioskToken.isBlank()
+                || SecurityContextHolder.getContext().getAuthentication() != null) {
+            return;
+        }
+        try {
+            io.jsonwebtoken.Claims claims = jwtService.extractKioskClaimsIfValid(kioskToken.trim());
+            if (claims == null) {
+                return;
+            }
+            Object rawCid = claims.get("classroomId");
+            Long classroomId = (rawCid instanceof Number n) ? n.longValue() : 1L;
+            String clientId = claims.get("clientId", String.class);
+            @SuppressWarnings("unchecked")
+            java.util.List<String> targets = claims.get("allowedTargets", java.util.List.class);
+
+            KioskPrincipal principal = new KioskPrincipal(classroomId, clientId, targets);
+            UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                    principal, null, principal.getAuthorities());
+            auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+            SecurityContextHolder.getContext().setAuthentication(auth);
+        } catch (Exception ex) {
+            log.warn("Failed to authenticate JARVIS kiosk token: {}", ex.getMessage());
+        }
     }
 
 

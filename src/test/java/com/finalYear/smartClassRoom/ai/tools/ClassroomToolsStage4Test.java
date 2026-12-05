@@ -506,26 +506,137 @@ public class ClassroomToolsStage4Test {
     }
 
     @Test
-    @DisplayName("DeviceAgent executes kiosk light/fan voice commands immediately and records latestCommand")
+    @DisplayName("DeviceAgent executes authorized kiosk command with ESP32 ack and records latestCommand")
     void testDeviceAgent_KioskImmediateExecutionAndLatestCommand() {
         when(classroomRepository.findById(1L)).thenReturn(Optional.of(classroom101));
         when(deviceRepository.findByClassroom(classroom101)).thenReturn(List.of());
         when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(null);
 
+        CommandDeliveryCoordinator coordinator = new CommandDeliveryCoordinator();
+        coordinator.recordEsp32Heartbeat(1L);
+        toolsService.setDeliveryCoordinator(coordinator);
+        toolsService.setAckTimeoutMs(1500L);
+
+        Thread esp32Sim = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + 1200L;
+            while (System.currentTimeMillis() < deadline) {
+                Map<String, Object> cmd = coordinator.getCommandForEsp32(1L);
+                if (cmd != null && cmd.get("commandId") != null) {
+                    coordinator.recordAck(1L, String.valueOf(cmd.get("commandId")), "ON", "ON", true, false, "Verified");
+                    return;
+                }
+                try { Thread.sleep(20); } catch (InterruptedException ignored) { return; }
+            }
+        });
+        esp32Sim.start();
+
         AgentResponse response = deviceAgent.handle(AgentRequest.builder()
                 .userId(null)
                 .role(null)
+                .kioskAuthorized(true)
                 .prompt("Turn on lights and fans")
                 .classroomId(1L)
                 .build());
 
         assertNotNull(response);
-        assertTrue(response.getAnswer().contains("Successfully turned ON ALL"));
+        assertTrue(response.getAnswer().contains("Verified: ALL in LH-101 turned ON and acknowledged by ESP32"));
         Map<String, Object> latest = DeviceAgent.getLatestCommand(1L);
         assertNotNull(latest);
         assertEquals("ALL", latest.get("device"));
         assertEquals("ON", latest.get("action"));
         assertEquals("Turn on lights and fans", latest.get("originalSpeech"));
+    }
+
+    @Test
+    @DisplayName("DeviceAgent rejects anonymous device control when not kiosk-authorized")
+    void testDeviceAgent_AnonymousWithoutKioskAuthRejected() {
+        AgentResponse response = deviceAgent.handle(AgentRequest.builder()
+                .userId(null)
+                .role(null)
+                .kioskAuthorized(false)
+                .prompt("Turn on the light")
+                .classroomId(1L)
+                .build());
+
+        assertNotNull(response);
+        assertTrue(response.getAnswer().contains("Unauthorized"));
+        verify(deviceCommandRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Kiosk control reports DEVICE_OFFLINE accurately when ESP32 has no active heartbeat")
+    void testKioskControl_Esp32OfflineReportedAccurately() {
+        when(classroomRepository.findById(1L)).thenReturn(Optional.of(classroom101));
+        when(deviceRepository.findByClassroom(classroom101)).thenReturn(List.of());
+        when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(null);
+
+        CommandDeliveryCoordinator coordinator = new CommandDeliveryCoordinator();
+        toolsService.setDeliveryCoordinator(coordinator);
+
+        var kiosk = new com.finalYear.smartClassRoom.config.KioskPrincipal(
+                1L, "classroom-ai-kiosk", com.finalYear.smartClassRoom.config.KioskPrincipal.SUPPORTED_KIOSK_TARGETS);
+        Map<String, Object> res = toolsService.executeDeviceControlForKiosk(1L, "LIGHT", "ON", true, kiosk, "Turn on the light");
+
+        assertEquals("DEVICE_OFFLINE", res.get("status"));
+        assertEquals(false, res.get("executed"));
+        assertEquals(false, res.get("verified"));
+        assertEquals("DEVICE_OFFLINE", res.get("verificationStatus"));
+    }
+
+    @Test
+    @DisplayName("Kiosk control reports TIMEOUT accurately when ESP32 fails to acknowledge")
+    void testKioskControl_TimeoutReportedAccurately() {
+        when(classroomRepository.findById(1L)).thenReturn(Optional.of(classroom101));
+        when(deviceRepository.findByClassroom(classroom101)).thenReturn(List.of());
+        when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(null);
+
+        CommandDeliveryCoordinator coordinator = new CommandDeliveryCoordinator();
+        coordinator.recordEsp32Heartbeat(1L);
+        toolsService.setDeliveryCoordinator(coordinator);
+        toolsService.setAckTimeoutMs(120L);
+
+        var kiosk = new com.finalYear.smartClassRoom.config.KioskPrincipal(
+                1L, "classroom-ai-kiosk", com.finalYear.smartClassRoom.config.KioskPrincipal.SUPPORTED_KIOSK_TARGETS);
+        Map<String, Object> res = toolsService.executeDeviceControlForKiosk(1L, "FAN", "ON", true, kiosk, "Switch on the fan");
+
+        assertEquals("UNVERIFIED", res.get("status"));
+        assertEquals(false, res.get("executed"));
+        assertEquals(false, res.get("verified"));
+        assertEquals("TIMEOUT", res.get("verificationStatus"));
+    }
+
+    @Test
+    @DisplayName("Gas emergency blocks relay activation even for authorized kiosk")
+    void testKioskControl_GasEmergencyBlocked() {
+        when(classroomRepository.findById(1L)).thenReturn(Optional.of(classroom101));
+        EnvironmentData gasData = EnvironmentData.builder()
+                .classroom(classroom101).gasLeak(true).gasPpm(520.0).recordedAt(LocalDateTime.now()).build();
+        when(environmentDataRepository.findTopByClassroomOrderByRecordedAtDesc(classroom101)).thenReturn(gasData);
+
+        var kiosk = new com.finalYear.smartClassRoom.config.KioskPrincipal(
+                1L, "classroom-ai-kiosk", com.finalYear.smartClassRoom.config.KioskPrincipal.SUPPORTED_KIOSK_TARGETS);
+        Map<String, Object> res = toolsService.executeDeviceControlForKiosk(1L, "LIGHT", "ON", true, kiosk, "Turn on the light");
+
+        assertEquals("BLOCKED_SAFETY", res.get("status"));
+        assertEquals(false, res.get("executed"));
+        assertEquals("GAS_EMERGENCY_BLOCKED", res.get("verificationStatus"));
+        verify(deviceCommandRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Unsupported device target/action and restricted kiosk target are safely rejected")
+    void testControl_UnsupportedAndRestrictedTargetsRejected() {
+        var kiosk = new com.finalYear.smartClassRoom.config.KioskPrincipal(
+                1L, "classroom-ai-kiosk", com.finalYear.smartClassRoom.config.KioskPrincipal.SUPPORTED_KIOSK_TARGETS);
+
+        Map<String, Object> badProjector = toolsService.executeDeviceControlForKiosk(1L, "PROJECTOR", "OFF", true, kiosk, "Turn off projector");
+        assertEquals("FORBIDDEN", badProjector.get("status"));
+
+        Map<String, Object> badTarget = toolsService.executeDeviceControl(1L, "AIR_CONDITIONER", "ON", true, teacherUser);
+        assertEquals("UNSUPPORTED_OPERATION", badTarget.get("status"));
+
+        Map<String, Object> badAction = toolsService.executeDeviceControl(1L, "LIGHT", "BLINK", true, teacherUser);
+        assertEquals("UNSUPPORTED_OPERATION", badAction.get("status"));
     }
 
     private Timetable.DayOfWeek mapCurrentDayOfWeek() {

@@ -43,7 +43,8 @@ spring:
 
 face:
   service:
-    url: ${FACE_SERVICE_URL:http://localhost:8000}
+    url: ${FACE_SERVICE_URL:}
+    http-fallback-enabled: ${FACE_HTTP_FALLBACK_ENABLED:false}
 
 classai:
   agent:
@@ -72,6 +73,14 @@ springdoc:
     path: /swagger-ui.html
 
 app:
+  kiosk:
+    enabled: ${JARVIS_KIOSK_ENABLED:true}
+    secret: ${JARVIS_KIOSK_SECRET:}
+    pairing-key: ${JARVIS_KIOSK_PAIRING_KEY:}
+    ttl-seconds: ${JARVIS_KIOSK_TTL_SECONDS:1800}
+    require-origin: ${JARVIS_KIOSK_REQUIRE_ORIGIN:false}
+    allowed-origins: ${JARVIS_KIOSK_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,https://*.onrender.com,https://*.netlify.app,https://*.vercel.app,https://*.railway.app,https://*.up.railway.app}
+
   jwt:
     secret: SmartClassroomHub2025SecretKeyForJWTMin32CharactersLong!!
     access-token-expiration: 3600000
@@ -100,13 +109,18 @@ app:
       temperature: 0.7
     rate-limit:
       requests-per-minute: ${AI_RATE_LIMIT_RPM:15}
-    automation:
-      temperature-threshold: ${AUTOMATION_TEMP_THRESHOLD:24.0}
-      light-threshold: ${AUTOMATION_LIGHT_THRESHOLD:1700.0}
-      vacancy-timeout-seconds: ${AUTOMATION_VACANCY_TIMEOUT_SECONDS:60}
-      cooldown-seconds: ${AUTOMATION_COOLDOWN_SECONDS:0}
-      inactivity-seconds: ${AUTOMATION_INACTIVITY_SECONDS:60}
-      max-freshness-seconds: ${AUTOMATION_FRESHNESS_SECONDS:600}
+
+  automation:
+    temperature-threshold: ${AUTOMATION_TEMP_THRESHOLD:24.0}
+    light-threshold: ${AUTOMATION_LIGHT_THRESHOLD:1700.0}
+    vacancy-timeout-seconds: ${AUTOMATION_VACANCY_TIMEOUT_SECONDS:600}
+    camera-retry-seconds: ${AUTOMATION_CAMERA_RETRY_SECONDS:30}
+    camera-response-timeout-seconds: ${AUTOMATION_CAMERA_RESPONSE_TIMEOUT_SECONDS:5}
+    empty-confirmation-count: ${AUTOMATION_EMPTY_CONFIRMATION_COUNT:2}
+    camera-freshness-seconds: ${AUTOMATION_CAMERA_FRESHNESS_SECONDS:30}
+    cooldown-seconds: ${AUTOMATION_COOLDOWN_SECONDS:0}
+    inactivity-seconds: ${AUTOMATION_INACTIVITY_SECONDS:60}
+    max-freshness-seconds: ${AUTOMATION_FRESHNESS_SECONDS:600}
 
   cors:
     allowed-origins:

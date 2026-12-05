@@ -65,9 +65,22 @@ app:
     allowed-origins:
       - ${CORS_ORIGINS:*}
 
+  automation:
+    temperature-threshold: ${AUTOMATION_TEMP_THRESHOLD:24.0}
+    light-threshold: ${AUTOMATION_LIGHT_THRESHOLD:1700.0}
+    vacancy-timeout-seconds: ${AUTOMATION_VACANCY_TIMEOUT_SECONDS:600}
+    camera-retry-seconds: ${AUTOMATION_CAMERA_RETRY_SECONDS:30}
+    camera-response-timeout-seconds: ${AUTOMATION_CAMERA_RESPONSE_TIMEOUT_SECONDS:5}
+    empty-confirmation-count: ${AUTOMATION_EMPTY_CONFIRMATION_COUNT:2}
+    camera-freshness-seconds: ${AUTOMATION_CAMERA_FRESHNESS_SECONDS:30}
+    cooldown-seconds: ${AUTOMATION_COOLDOWN_SECONDS:0}
+    inactivity-seconds: ${AUTOMATION_INACTIVITY_SECONDS:60}
+    max-freshness-seconds: ${AUTOMATION_FRESHNESS_SECONDS:600}
+
 face:
   service:
-    url: ${FACE_SERVICE_URL:http://localhost:8000}
+    url: ${FACE_SERVICE_URL:}
+    http-fallback-enabled: ${FACE_HTTP_FALLBACK_ENABLED:false}
 
 minio:
   endpoint: ${MINIO_ENDPOINT:http://localhost:9000}

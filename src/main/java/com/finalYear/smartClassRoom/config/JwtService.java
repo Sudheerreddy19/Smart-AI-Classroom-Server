@@ -30,6 +30,12 @@ public class JwtService {
     @Value("${app.jwt.refresh-token-expiration}")
     private long refreshTokenExpiration;
 
+    @Value("${app.kiosk.secret:}")
+    private String kioskSecret;
+
+    @Value("${app.kiosk.ttl-seconds:1800}")
+    private long kioskTtlSeconds = 1800;
+
     // ── Token Generation ─────────────────────────────────────────────────────
 
     /**
@@ -87,6 +93,53 @@ public class JwtService {
 
     public String generateRefreshToken(UserDetails userDetails) {
         return buildToken(new HashMap<>(), userDetails, refreshTokenExpiration);
+    }
+
+    /**
+     * Generates a short-lived, server-signed Kiosk JWT using a domain-separated key.
+     */
+    public String generateKioskToken(Long classroomId, String clientId, java.util.List<String> allowedTargets) {
+        long ttlMs = (kioskTtlSeconds > 0 ? kioskTtlSeconds : 1800L) * 1000L;
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("tokenType", "KIOSK");
+        claims.put("role", "KIOSK");
+        claims.put("classroomId", classroomId != null ? classroomId : 1L);
+        claims.put("clientId", clientId != null ? clientId : "classroom-kiosk");
+        claims.put("allowedTargets", allowedTargets != null ? allowedTargets : java.util.List.of("LIGHT", "FAN", "ALL"));
+
+        return Jwts.builder()
+                .claims(claims)
+                .subject("jarvis-kiosk@smartclass.internal")
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + ttlMs))
+                .signWith(getKioskSigningKey())
+                .compact();
+    }
+
+    /**
+     * Validates a JARVIS kiosk token and returns its claims if genuine, unexpired, and scoped to KIOSK.
+     */
+    public Claims extractKioskClaimsIfValid(String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        try {
+            Claims claims = Jwts.parser()
+                    .verifyWith(getKioskSigningKey())
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+            if (!"KIOSK".equals(claims.get("tokenType", String.class))) {
+                return null;
+            }
+            if (claims.getExpiration() == null || claims.getExpiration().before(new Date())) {
+                return null;
+            }
+            return claims;
+        } catch (Exception ex) {
+            log.warn("Invalid JARVIS kiosk token: {}", ex.getMessage());
+            return null;
+        }
     }
 
     private String buildToken(Map<String, Object> claims, UserDetails userDetails, long expiration) {
@@ -180,6 +233,19 @@ public class JwtService {
             } catch (Exception fatal) {
                 throw new RuntimeException("Cannot initialize JWT signing key", fatal);
             }
+        }
+    }
+
+    private SecretKey getKioskSigningKey() {
+        try {
+            String material = (kioskSecret != null && !kioskSecret.isBlank())
+                    ? kioskSecret
+                    : ((jwtSecret != null ? jwtSecret : "default-key") + "::JARVIS_KIOSK_DOMAIN_V2");
+            java.security.MessageDigest sha256 = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = sha256.digest(material.getBytes(StandardCharsets.UTF_8));
+            return Keys.hmacShaKeyFor(hash);
+        } catch (Exception fatal) {
+            throw new RuntimeException("Cannot initialize Kiosk JWT signing key", fatal);
         }
     }
 }

@@ -64,9 +64,19 @@ services:
       - key: MINIO_SECRET_KEY
         value: minioadmin
 
-      # ── Face Recognition Service ─────────────────────────────────
-      - key: FACE_SERVICE_URL
-        value: http://localhost:8000
+      # ── Classroom Automation Policy ─────────────────────────────
+      - key: AUTOMATION_VACANCY_TIMEOUT_SECONDS
+        value: 600
+      - key: AUTOMATION_CAMERA_RETRY_SECONDS
+        value: 30
+      - key: AUTOMATION_CAMERA_RESPONSE_TIMEOUT_SECONDS
+        value: 5
+      - key: AUTOMATION_EMPTY_CONFIRMATION_COUNT
+        value: 2
+
+      # ── Face Recognition / Occupancy (Primary: /ws/agent WebSocket) ─
+      - key: FACE_HTTP_FALLBACK_ENABLED
+        value: false
 
       # ── Face AI Agent WebSocket Secret ───────────────────────────
       - key: CLASSAI_AGENT_AUTH_SECRET

@@ -66,26 +66,44 @@ public class DeviceAgent extends BaseAgent {
                         .build();
             }
 
-            User user = null;
-            if (request.getUserId() != null) {
-                user = userRepository.findById(request.getUserId()).orElse(null);
-            }
-            if (user == null) {
-                user = User.builder().email("staff@smartclass.edu").role(role != null ? role : User.Role.TEACHER).build();
+            if (role == null && !request.isKioskAuthorized()) {
+                return AgentResponse.builder()
+                        .answer("Unauthorized: Classroom device control requires an active JARVIS kiosk session or staff login.")
+                        .agentName(agentName())
+                        .data(Map.of("status", "FORBIDDEN", "executed", false, "verified", false))
+                        .build();
             }
 
             String target = pending != null ? pending.target() : extractTarget(prompt);
             String action = pending != null ? pending.action() : extractAction(prompt);
             Long effectiveClassroomId = pending != null ? pending.classroomId() : classroomId;
 
-            // Kiosk voice commands (role == null) and everyday light/fan commands execute immediately;
-            // authenticated staff projector commands preserve confirmation prompt unless confirmed.
-            boolean explicitConfirm = pending != null
-                    || hasWord(prompt, "confirm") || hasWord(prompt, "proceed") || hasWord(prompt, "yes");
-            boolean isConfirmed = (role == null) || !"PROJECTOR".equals(target) || explicitConfirm;
+            Map<String, Object> result;
+            if (role == null) {
+                com.finalYear.smartClassRoom.config.KioskPrincipal kiosk =
+                        new com.finalYear.smartClassRoom.config.KioskPrincipal(
+                                effectiveClassroomId,
+                                "jarvis-chat",
+                                com.finalYear.smartClassRoom.config.KioskPrincipal.SUPPORTED_KIOSK_TARGETS);
+                result = toolsService.executeDeviceControlForKiosk(
+                        effectiveClassroomId, target, action, true, kiosk, request.getPrompt());
+            } else {
+                User user = null;
+                if (request.getUserId() != null) {
+                    user = userRepository.findById(request.getUserId()).orElse(null);
+                }
+                if (user == null) {
+                    user = User.builder().email("staff@smartclass.edu").role(role).build();
+                }
 
-            Map<String, Object> result = toolsService.executeDeviceControl(
-                    effectiveClassroomId, target, action, isConfirmed, user);
+                // Authenticated staff projector commands preserve confirmation prompt unless confirmed.
+                boolean explicitConfirm = pending != null
+                        || hasWord(prompt, "confirm") || hasWord(prompt, "proceed") || hasWord(prompt, "yes");
+                boolean isConfirmed = !"PROJECTOR".equals(target) || explicitConfirm;
+
+                result = toolsService.executeDeviceControl(
+                        effectiveClassroomId, target, action, isConfirmed, user);
+            }
 
             if ("CONFIRMATION_REQUIRED".equals(result.get("status"))) {
                 PENDING_CONFIRMATIONS.put(pKey, new PendingCommand(effectiveClassroomId, target, action));
@@ -111,14 +129,19 @@ public class DeviceAgent extends BaseAgent {
 
             if ("SUCCESS".equals(result.get("status"))) {
                 Long cid = effectiveClassroomId != null ? effectiveClassroomId : 1L;
+                String cmdId = result.get("commandId") != null
+                        ? String.valueOf(result.get("commandId"))
+                        : "cmd-" + System.currentTimeMillis();
                 LATEST_COMMANDS.put(cid, Map.of(
-                        "commandId", "cmd-" + System.currentTimeMillis(),
+                        "commandId", cmdId,
                         "classroomId", cid,
                         "originalSpeech", request.getPrompt() != null ? request.getPrompt() : "",
                         "device", target,
                         "action", action,
-                        "authorization", "APPROVED",
-                        "executionStatus", "ACCEPTED",
+                        "authorization", role != null ? role.name() : "KIOSK",
+                        "executionStatus", result.get("verificationStatus") != null
+                                ? String.valueOf(result.get("verificationStatus"))
+                                : "VERIFIED",
                         "timestamp", java.time.Instant.now().toString()
                 ));
                 return AgentResponse.builder()
