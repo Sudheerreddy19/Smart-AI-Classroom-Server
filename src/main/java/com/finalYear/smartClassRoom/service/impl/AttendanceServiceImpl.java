@@ -167,6 +167,41 @@ public class AttendanceServiceImpl implements AttendanceService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public boolean isSessionActive(Long sessionId) {
+        if (sessionId == null) return false;
+        return attendanceSessionRepository.findById(sessionId)
+                .map(s -> s.getStatus() == AttendanceSession.SessionStatus.ACTIVE)
+                .orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isSessionActiveForClassroom(Long sessionId, Long classroomId) {
+        if (sessionId == null || classroomId == null) return false;
+        return attendanceSessionRepository.findById(sessionId)
+                .map(s -> s.getStatus() == AttendanceSession.SessionStatus.ACTIVE
+                        && s.getClassroom() != null
+                        && classroomId.equals(s.getClassroom().getId()))
+                .orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isSessionInClassroom(Long sessionId, Long classroomId) {
+        if (sessionId == null || classroomId == null) return false;
+        return attendanceSessionRepository.findById(sessionId)
+                .map(s -> s.getClassroom() != null && classroomId.equals(s.getClassroom().getId()))
+                .orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean sessionExists(Long sessionId) {
+        return sessionId != null && attendanceSessionRepository.existsById(sessionId);
+    }
+
+    @Override
     @Transactional
     public AttendanceSessionResponse closeSession(Long sessionId) {
 

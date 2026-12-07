@@ -323,6 +323,31 @@ public class EnvironmentController {
         ));
     }
 
+    /** Latest classroom monitoring metadata & person bounding boxes (not attendance). */
+    @GetMapping("/monitoring/{classroomId}")
+    public ResponseEntity<Map<String, Object>> getMonitoringMetadata(@PathVariable Long classroomId) {
+        ClassroomAutomationEngine.CameraPresenceResult cam = automationEngine.getLastCameraPresence(classroomId);
+        boolean stale = cam == null || cam.timestamp() == null
+                || java.time.Duration.between(cam.timestamp(), java.time.Instant.now()).abs().getSeconds() > 60;
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("classroomId", classroomId);
+        body.put("mode", "CLASSROOM_MONITORING");
+        body.put("occupancyState", automationEngine.getOccupancyStatus(classroomId));
+        body.put("countdownSeconds", automationEngine.getVacancyCountdown(classroomId));
+        body.put("cameraConnected", cam != null && cam.cameraConnected());
+        body.put("presenceStatus", cam != null ? cam.presenceStatus() : "CAMERA_UNAVAILABLE");
+        body.put("humanPresent", cam != null && cam.humanPresent());
+        body.put("personCount", cam != null ? cam.personCount() : 0);
+        body.put("confidence", cam != null ? cam.confidence() : 0.0);
+        body.put("boxes", (cam != null && !stale && cam.boxes() != null) ? cam.boxes() : List.of());
+        body.put("frameWidth", cam != null ? cam.frameWidth() : 0);
+        body.put("frameHeight", cam != null ? cam.frameHeight() : 0);
+        body.put("observationTimestamp", cam != null && cam.timestamp() != null ? cam.timestamp().toString() : null);
+        body.put("requestId", cam != null ? cam.requestId() : null);
+        body.put("stale", stale);
+        return ResponseEntity.ok(body);
+    }
+
     // ── Helper ────────────────────────────────────────────────────────────────
     private EnvironmentResponse toResponse(Classroom classroom, EnvironmentData data) {
         Long classroomId = classroom.getId();

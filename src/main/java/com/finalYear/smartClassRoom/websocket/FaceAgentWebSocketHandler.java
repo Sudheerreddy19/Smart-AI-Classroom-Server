@@ -28,6 +28,11 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
     private static final String ATTR_AUTHENTICATED = "AUTHENTICATED";
     private static final String ATTR_AGENT_ID      = "AGENT_ID";
 
+    private static final String ATTR_CLASSROOM_ID = "classroomId";
+
+    @Value("${classai.agent.classroom-bindings:LAPTOP_WEBCAM_01:1}")
+    private String configuredClassroomBindings;
+
     private final FaceAgentSessionManager sessionManager;
     private final ObjectMapper            objectMapper;
     private final AttendanceService       attendanceService;
@@ -88,30 +93,63 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
         String agentId = (String) data.getOrDefault("agentId", "unknown-agent");
         String token   = (String) data.getOrDefault("token", "");
 
-        // Authenticate: token must match expected secret
-        boolean isValid = expectedAuthSecret != null && !expectedAuthSecret.isBlank()
+        // Authenticate: token must match expected secret and (agentId, classroomId) must match backend binding
+        boolean tokenValid = expectedAuthSecret != null && !expectedAuthSecret.isBlank()
                 && expectedAuthSecret.equals(token);
+        Long classroomId = parsePositiveLong(data.get("classroomId"));
+        Long boundClassroomId = resolveBoundClassroomId(agentId);
+        boolean classroomAllowed = classroomId != null && boundClassroomId != null && boundClassroomId.equals(classroomId);
 
-        if (isValid) {
+        if (tokenValid && classroomAllowed) {
             session.getAttributes().put(ATTR_AUTHENTICATED, true);
             session.getAttributes().put(ATTR_AGENT_ID, agentId);
-            sessionManager.registerSession(session, agentId);
+            session.getAttributes().put(ATTR_CLASSROOM_ID, classroomId);
+            sessionManager.registerSession(session, agentId, classroomId);
 
             Map<String, Object> authOk = Map.of(
                     "type", "AUTH_OK",
                     "message", "Authenticated successfully",
-                    "agentId", agentId
+                    "agentId", agentId,
+                    "classroomId", classroomId
             );
             sendJson(session, authOk);
-            log.info("[AGENT-WS] Agent '{}' AUTH_OK on session {}", agentId, session.getId());
+            log.info("[AGENT-WS] Agent '{}' AUTH_OK for classroomId={} on session {}", agentId, classroomId, session.getId());
         } else {
-            log.warn("[AGENT-WS] Agent '{}' AUTH_FAIL: invalid token provided", agentId);
+            String reason = !tokenValid
+                    ? "Invalid authentication token"
+                    : "Missing, invalid, or unauthorized classroomId";
+            log.warn("[AGENT-WS] Agent '{}' AUTH_FAIL: {}", agentId, reason);
             Map<String, Object> authFail = Map.of(
                     "type", "AUTH_FAIL",
-                    "reason", "Invalid authentication token"
+                    "reason", reason
             );
             sendJson(session, authFail);
             session.close(CloseStatus.POLICY_VIOLATION);
+        }
+    }
+
+    private Long resolveBoundClassroomId(String agentId) {
+        if (agentId == null || agentId.isBlank()
+                || configuredClassroomBindings == null || configuredClassroomBindings.isBlank()) {
+            return null;
+        }
+        String targetAgent = agentId.trim();
+        for (String entry : configuredClassroomBindings.split(",")) {
+            String[] parts = entry.trim().split(":");
+            if (parts.length == 2 && parts[0].trim().equals(targetAgent)) {
+                return parsePositiveLong(parts[1].trim());
+            }
+        }
+        return null;
+    }
+
+    private Long parsePositiveLong(Object raw) {
+        if (raw == null) return null;
+        try {
+            long val = raw instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(raw).trim());
+            return val > 0 ? val : null;
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 
@@ -182,8 +220,14 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void handleUnknownFaceEvent(WebSocketSession session, Map<String, Object> data) {
-        if (!Boolean.TRUE.equals(session.getAttributes().get(ATTR_AUTHENTICATED))) {
-            log.warn("[AGENT-WS] Unauthenticated UNKNOWN_FACE_EVENT from session {}", session.getId());
+        if (!Boolean.TRUE.equals(session.getAttributes().get(ATTR_AUTHENTICATED))
+                || !sessionManager.isCurrentActiveSession(session)) {
+            log.warn("[AGENT-WS] Unauthenticated or obsolete-session UNKNOWN_FACE_EVENT from session {}", session.getId());
+            return;
+        }
+        Long agentClassroomId = parsePositiveLong(session.getAttributes().get(ATTR_CLASSROOM_ID));
+        if (agentClassroomId == null) {
+            log.warn("[AGENT-WS] Rejecting UNKNOWN_FACE_EVENT — agent session {} has no bound classroomId", session.getId());
             return;
         }
         Object sessionIdObj = data.get("sessionId");
@@ -197,6 +241,17 @@ public class FaceAgentWebSocketHandler extends TextWebSocketHandler {
             }
         }
         log.warn("[AGENT-WS] UNKNOWN_FACE_EVENT received: session={} timestamp={}", sessionId, timestamp);
+
+        if (sessionId == null || !attendanceService.isSessionActiveForClassroom(sessionId, agentClassroomId)) {
+            log.warn("[AGENT-WS] Ignoring UNKNOWN_FACE_EVENT — no ACTIVE attendance session {} for classroomId={}",
+                    sessionId, agentClassroomId);
+            return;
+        }
+
+        boolean counted = sessionManager.recordUnknownFaceEvent(sessionId, timestamp);
+        if (!counted) {
+            return;
+        }
 
         try {
             NotificationRequest notif = new NotificationRequest();

@@ -89,6 +89,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/ai/tools/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "HOD", "TEACHER", "KIOSK")
                 // Voice-triggered Face Attendance & Session endpoints — public for classroom kiosk assistant
                 .requestMatchers("/api/attendance/face/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/attendance/session/*/unknown-count").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/attendance/sessions/**", "/api/attendance/session/**").permitAll()
                 // Knowledge base read (RAG search) — public for kiosk Q&A
                 .requestMatchers(HttpMethod.GET, "/api/knowledge/documents").permitAll()

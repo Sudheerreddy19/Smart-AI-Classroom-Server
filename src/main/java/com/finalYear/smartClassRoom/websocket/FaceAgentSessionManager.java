@@ -23,6 +23,8 @@ public class FaceAgentSessionManager {
     // Active session for the connected Python AI agent
     private volatile WebSocketSession agentSession;
     private volatile String agentId;
+    @Getter
+    private volatile Long authenticatedClassroomId;
     private volatile Instant lastHeartbeat;
 
     @Getter
@@ -37,10 +39,21 @@ public class FaceAgentSessionManager {
     // Pending capture jobs: jobId -> CompletableFuture<Map<String, Object>>
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pendingJobs = new ConcurrentHashMap<>();
 
+    // Per-session unknown-face count & deduplication (in-memory; resets on server restart)
+    private static final long UNKNOWN_COOLDOWN_SECONDS = 30L;
+    private static final long UNKNOWN_STALE_SECONDS = 60L;
+    private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicInteger> sessionUnknownCounts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Instant> sessionLastUnknownEventAt = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, java.util.Set<String>> sessionSeenUnknownTimestamps = new ConcurrentHashMap<>();
+
     // Pending camera presence RPC checks: requestId -> CompletableFuture<Map<String, Object>>
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pendingPresenceChecks = new ConcurrentHashMap<>();
 
     public synchronized void registerSession(WebSocketSession session, String agentId) {
+        registerSession(session, agentId, null);
+    }
+
+    public synchronized void registerSession(WebSocketSession session, String agentId, Long classroomId) {
         if (this.agentSession != null && this.agentSession.isOpen() && !this.agentSession.getId().equals(session.getId())) {
             log.warn("[AGENT-WS] Replacing existing active agent session {} with new session {}",
                     this.agentSession.getId(), session.getId());
@@ -52,11 +65,19 @@ public class FaceAgentSessionManager {
         }
         this.agentSession = session;
         this.agentId = agentId;
+        this.authenticatedClassroomId = classroomId;
         this.lastHeartbeat = Instant.now();
         // Reset stale camera connection state until camera explicitly reports healthy
         this.cameraConnected = false;
         this.cameraStatus = "UNKNOWN";
-        log.info("[AGENT-WS] Python AI Agent registered successfully: agentId={}, sessionId={}", agentId, session.getId());
+        log.info("[AGENT-WS] Python AI Agent registered successfully: agentId={}, classroomId={}, sessionId={}",
+                agentId, classroomId, session.getId());
+    }
+
+    public boolean isCurrentActiveSession(WebSocketSession session) {
+        return session != null && this.agentSession != null
+                && session.getId().equals(this.agentSession.getId())
+                && session.isOpen();
     }
 
     public synchronized void removeSession(WebSocketSession session) {
@@ -117,11 +138,71 @@ public class FaceAgentSessionManager {
             this.cameraConnected = true;
         } else if ("ERROR".equalsIgnoreCase(this.cameraStatus)
                 || "DISCONNECTED".equalsIgnoreCase(this.cameraStatus)
+                || "CLOSED".equalsIgnoreCase(this.cameraStatus)
                 || "CAMERA_UNAVAILABLE".equalsIgnoreCase(this.cameraStatus)) {
             this.cameraConnected = false;
         }
         log.debug("[AGENT-WS] Camera status updated: {} (connected={}) — {}",
                 this.cameraStatus, this.cameraConnected, this.cameraMessage);
+    }
+
+    /**
+     * Records an UNKNOWN_FACE_EVENT for an active attendance session with:
+     * 1) Stale event rejection (> 60s old)
+     * 2) Exact timestamp deduplication (prevents double-counting on WebSocket reconnect)
+     * 3) 30-second per-session cooldown window (prevents per-frame inflation)
+     *
+     * @return true if the event was counted, false if rejected/deduplicated
+     */
+    public boolean recordUnknownFaceEvent(Long sessionId, String eventTimestamp) {
+        if (sessionId == null) {
+            return false;
+        }
+        Instant now = Instant.now();
+        if (eventTimestamp != null && !eventTimestamp.isBlank()) {
+            try {
+                Instant parsed = eventTimestamp.endsWith("Z") || eventTimestamp.contains("+")
+                        ? Instant.parse(eventTimestamp)
+                        : java.time.LocalDateTime.parse(eventTimestamp)
+                            .atZone(java.time.ZoneId.systemDefault()).toInstant();
+                if (Math.abs(java.time.Duration.between(parsed, now).getSeconds()) > UNKNOWN_STALE_SECONDS) {
+                    log.debug("[AGENT-WS] Ignoring stale UNKNOWN_FACE_EVENT for session={} ts={}", sessionId, eventTimestamp);
+                    return false;
+                }
+            } catch (Exception ignored) {
+                // If timestamp format is unparseable, fall back to cooldown check
+            }
+            java.util.Set<String> seen = sessionSeenUnknownTimestamps.computeIfAbsent(
+                    sessionId, k -> java.util.Collections.newSetFromMap(new ConcurrentHashMap<>()));
+            if (!seen.add(eventTimestamp)) {
+                log.debug("[AGENT-WS] Ignoring duplicate UNKNOWN_FACE_EVENT for session={} ts={}", sessionId, eventTimestamp);
+                return false;
+            }
+        }
+
+        Instant lastAt = sessionLastUnknownEventAt.get(sessionId);
+        if (lastAt != null && java.time.Duration.between(lastAt, now).getSeconds() < UNKNOWN_COOLDOWN_SECONDS) {
+            log.debug("[AGENT-WS] Cooldown active for UNKNOWN_FACE_EVENT session={}", sessionId);
+            return false;
+        }
+
+        sessionLastUnknownEventAt.put(sessionId, now);
+        sessionUnknownCounts.computeIfAbsent(sessionId, k -> new java.util.concurrent.atomic.AtomicInteger(0))
+                .incrementAndGet();
+        return true;
+    }
+
+    public int getUnknownCount(Long sessionId) {
+        if (sessionId == null) return 0;
+        java.util.concurrent.atomic.AtomicInteger count = sessionUnknownCounts.get(sessionId);
+        return count != null ? count.get() : 0;
+    }
+
+    public void clearUnknownCount(Long sessionId) {
+        if (sessionId == null) return;
+        sessionUnknownCounts.remove(sessionId);
+        sessionLastUnknownEventAt.remove(sessionId);
+        sessionSeenUnknownTimestamps.remove(sessionId);
     }
 
     /**

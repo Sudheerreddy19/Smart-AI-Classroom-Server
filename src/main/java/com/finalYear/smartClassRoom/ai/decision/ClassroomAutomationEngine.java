@@ -61,8 +61,29 @@ public class ClassroomAutomationEngine {
             String requestId,
             int personCount,
             boolean agentConnected,
-            String errorReason
+            String errorReason,
+            List<Map<String, Object>> boxes,
+            int frameWidth,
+            int frameHeight
     ) {
+        /** Backward-compatible 11-arg constructor. */
+        public CameraPresenceResult(
+                boolean cameraConnected,
+                boolean humanPresent,
+                boolean knownPersonDetected,
+                boolean unknownPersonDetected,
+                double confidence,
+                Instant timestamp,
+                String presenceStatus,
+                String requestId,
+                int personCount,
+                boolean agentConnected,
+                String errorReason) {
+            this(cameraConnected, humanPresent, knownPersonDetected, unknownPersonDetected,
+                    confidence, timestamp, presenceStatus, requestId, personCount,
+                    agentConnected, errorReason, List.of(), 0, 0);
+        }
+
         /** Backward-compatible 6-arg constructor for unit tests. */
         public CameraPresenceResult(
                 boolean cameraConnected,
@@ -409,7 +430,8 @@ public class ClassroomAutomationEngine {
                             false
                     ));
                 } else {
-                    boolean waitingForRetryWindow = (tracker.state == OccupancyState.UNKNOWN_CAMERA)
+                    boolean waitingForRetryWindow = (tracker.state == OccupancyState.UNKNOWN_CAMERA
+                            || tracker.state == OccupancyState.VACANCY_PENDING)
                             && tracker.lastCameraRetryAt != null
                             && Duration.between(tracker.lastCameraRetryAt, now).getSeconds() < cameraRetrySeconds;
 
@@ -518,8 +540,8 @@ public class ClassroomAutomationEngine {
                                                 vacancyTimeoutSeconds, tracker.consecutiveEmptyObservations));
                             } else {
                                 tracker.state = OccupancyState.VACANCY_PENDING;
-                                tracker.lastCameraRetryAt = null;
-                                log.info("[VACANCY] Final occupancy state: VACANCY_PENDING (awaiting second distinct empty observation)");
+                                tracker.lastCameraRetryAt = now;
+                                log.info("[VACANCY] Final occupancy state: VACANCY_PENDING (awaiting second distinct empty observation in {}s)", cameraRetrySeconds);
                                 results.add(new AutomationDecisionResult(
                                         "PIR_OCCUPANCY",
                                         "OCCUPANCY",
@@ -539,17 +561,22 @@ public class ClassroomAutomationEngine {
             }
 
             if (tracker.state == OccupancyState.VACANT) {
-                // Force FAN OFF
-                applyDeviceState(classroom, "FAN", "OFF",
-                        "PIR vacancy: classroom vacant for " + vacancyTimeoutSeconds + "s, forcing FAN OFF.");
-                data.setFanStatus("OFF");
-
-                // Force LIGHT OFF
-                applyDeviceState(classroom, "LIGHT", "OFF",
-                        "PIR vacancy: classroom vacant for " + vacancyTimeoutSeconds + "s, forcing LIGHT OFF.");
-                data.setLightStatus("OFF");
-
-                environmentDataRepository.save(data);
+                boolean changed = false;
+                if (!"OFF".equalsIgnoreCase(data.getFanStatus())) {
+                    applyDeviceState(classroom, "FAN", "OFF",
+                            "PIR vacancy: classroom vacant for " + vacancyTimeoutSeconds + "s, forcing FAN OFF.");
+                    data.setFanStatus("OFF");
+                    changed = true;
+                }
+                if (!"OFF".equalsIgnoreCase(data.getLightStatus())) {
+                    applyDeviceState(classroom, "LIGHT", "OFF",
+                            "PIR vacancy: classroom vacant for " + vacancyTimeoutSeconds + "s, forcing LIGHT OFF.");
+                    data.setLightStatus("OFF");
+                    changed = true;
+                }
+                if (changed) {
+                    environmentDataRepository.save(data);
+                }
 
                 String vacantMsg = String.format(
                         "Classroom VACANT (no motion for ≥%d seconds). FAN and LIGHT forced OFF. Automation blocked.",
@@ -972,7 +999,7 @@ public class ClassroomAutomationEngine {
                 String name = d.getDeviceName() != null ? d.getDeviceName().toUpperCase(Locale.ROOT) : "";
                 String type = d.getDeviceType() != null ? d.getDeviceType().name() : "";
 
-                if (name.contains(targetType) || type.contains(targetType) || d.getDeviceType() == Device.DeviceType.RELAY) {
+                if (name.contains(targetType) || type.contains(targetType)) {
                     d.setStatus(targetStatus);
                     deviceRepository.save(d);
                 }

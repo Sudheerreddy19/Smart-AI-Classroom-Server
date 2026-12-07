@@ -18,6 +18,14 @@ public interface AttendanceService {
 
     AttendanceSessionResponse closeSession(Long sessionId);
 
+    boolean isSessionActive(Long sessionId);
+
+    boolean isSessionActiveForClassroom(Long sessionId, Long classroomId);
+
+    boolean isSessionInClassroom(Long sessionId, Long classroomId);
+
+    boolean sessionExists(Long sessionId);
+
     AttendanceResponse markAttendance(MarkAttendanceRequest request);
 
     List<AttendanceResponse> getSessionAttendance(Long sessionId);

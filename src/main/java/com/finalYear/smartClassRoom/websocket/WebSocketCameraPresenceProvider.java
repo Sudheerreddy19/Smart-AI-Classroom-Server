@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.Instant;
-import java.util.Map;
+import java.util.*;
 
 /**
  * Production CameraPresenceProvider using the authenticated outbound WebSocket agent
@@ -121,6 +121,9 @@ public class WebSocketCameraPresenceProvider implements CameraPresenceProvider {
 
         String normalizedStatus = isHuman ? "HUMAN_PRESENT" : (isUncertain ? "UNKNOWN" : "EMPTY");
         boolean unknownPersonDetected = isHuman && !known;
+        int frameWidth = raw.get("frameWidth") instanceof Number n ? Math.max(0, n.intValue()) : 0;
+        int frameHeight = raw.get("frameHeight") instanceof Number n ? Math.max(0, n.intValue()) : 0;
+        List<Map<String, Object>> boxes = parseBoxes(raw.get("boxes"));
 
         return new CameraPresenceResult(
                 true,
@@ -133,8 +136,40 @@ public class WebSocketCameraPresenceProvider implements CameraPresenceProvider {
                 requestId,
                 personCount,
                 agentConnected,
-                error
+                error,
+                boxes,
+                frameWidth,
+                frameHeight
         );
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> parseBoxes(Object boxesObj) {
+        if (!(boxesObj instanceof List<?> rawList)) {
+            return List.of();
+        }
+        List<Map<String, Object>> valid = new ArrayList<>();
+        for (Object item : rawList) {
+            if (item instanceof Map<?, ?> m) {
+                Object x = m.get("x");
+                Object y = m.get("y");
+                Object w = m.get("w");
+                Object h = m.get("h");
+                if (x instanceof Number && y instanceof Number && w instanceof Number && h instanceof Number) {
+                    Map<String, Object> box = new LinkedHashMap<>();
+                    box.put("x", ((Number) x).intValue());
+                    box.put("y", ((Number) y).intValue());
+                    box.put("w", ((Number) w).intValue());
+                    box.put("h", ((Number) h).intValue());
+                    box.put("label", m.get("label") != null ? String.valueOf(m.get("label")) : "PERSON");
+                    if (m.get("confidence") instanceof Number c) {
+                        box.put("confidence", c.doubleValue());
+                    }
+                    valid.add(box);
+                }
+            }
+        }
+        return valid;
     }
 
     private Instant parseTimestamp(Object tsObj) {

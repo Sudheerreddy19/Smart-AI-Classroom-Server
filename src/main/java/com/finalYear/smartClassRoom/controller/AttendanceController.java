@@ -30,6 +30,7 @@ import java.util.Map;
 public class AttendanceController {
 
     private final AttendanceService attendanceService;
+    private final com.finalYear.smartClassRoom.websocket.FaceAgentSessionManager faceAgentSessionManager;
 
 
     @PostMapping("/session")
@@ -107,6 +108,47 @@ public class AttendanceController {
     }
 
 
+
+    @GetMapping("/session/{sessionId}/unknown-count")
+    public ResponseEntity<Map<String, Object>> getSessionUnknownCount(
+            @PathVariable Long sessionId,
+            org.springframework.security.core.Authentication auth) {
+        if (!attendanceService.sessionExists(sessionId)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "NOT_FOUND",
+                    "message", "Attendance session not found"
+            ));
+        }
+        if (auth == null || !auth.isAuthenticated()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                    "status", "UNAUTHORIZED",
+                    "message", "Authentication required"
+            ));
+        }
+        if (auth.getPrincipal() instanceof com.finalYear.smartClassRoom.config.KioskPrincipal kiosk) {
+            if (!attendanceService.isSessionInClassroom(sessionId, kiosk.getClassroomId())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                        "status", "FORBIDDEN",
+                        "message", "Kiosk session is not authorized for this classroom"
+                ));
+            }
+        } else {
+            boolean isStaff = auth.getAuthorities().stream()
+                    .map(org.springframework.security.core.GrantedAuthority::getAuthority)
+                    .anyMatch(a -> "ROLE_TEACHER".equals(a) || "ROLE_HOD".equals(a)
+                            || "ROLE_ADMIN".equals(a) || "ROLE_SUPER_ADMIN".equals(a));
+            if (!isStaff) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                        "status", "FORBIDDEN",
+                        "message", "Staff or classroom kiosk authorization required"
+                ));
+            }
+        }
+        return ResponseEntity.ok(Map.of(
+                "sessionId", sessionId,
+                "unknownCount", faceAgentSessionManager.getUnknownCount(sessionId)
+        ));
+    }
 
     /**
      * GET /api/attendance/report?departmentId=X&semesterId=Y&subjectId=Z&from=YYYY-MM-DD&to=YYYY-MM-DD
