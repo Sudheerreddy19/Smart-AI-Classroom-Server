@@ -48,7 +48,7 @@ public class KioskAuthController {
     @Value("${app.kiosk.require-origin:false}")
     private boolean requireOrigin = false;
 
-    @Value("${app.kiosk.allowed-origins:http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,https://*.onrender.com,https://*.netlify.app,https://*.vercel.app,https://*.railway.app,https://*.up.railway.app}")
+    @Value("${app.kiosk.allowed-origins:http://localhost:5173,http://localhost:5174,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:5174,http://localhost:*,http://127.0.0.1:*,https://*.onrender.com,https://*.netlify.app,https://*.vercel.app,https://*.railway.app,https://*.up.railway.app}")
     private String allowedOriginsCsv = "";
 
     @PostMapping("/session")

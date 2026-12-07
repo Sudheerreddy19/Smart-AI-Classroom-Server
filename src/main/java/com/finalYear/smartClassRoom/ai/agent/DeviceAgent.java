@@ -225,14 +225,21 @@ public class DeviceAgent extends BaseAgent {
                 || p.contains("shut down") || p.contains("start projector")) {
             return true;
         }
-        boolean hasDevice = p.contains("light") || p.contains("fan") || p.contains("projector") || p.contains("devices");
-        boolean hasVerb = p.contains("turn") || p.contains("switch") || p.contains("power");
-        if (hasDevice && hasVerb && (hasWord(p, "on") || hasWord(p, "off"))) {
+        boolean hasDevice = p.contains("light") || p.contains("fan") || p.contains("projector")
+                || p.contains("devices") || hasWord(p, "all") || p.contains("everything");
+        boolean hasVerb = p.contains("turn") || p.contains("switch") || p.contains("power")
+                || hasWord(p, "down") || hasWord(p, "stop") || hasWord(p, "start")
+                || hasWord(p, "close") || hasWord(p, "open");
+        boolean hasStateWord = hasWord(p, "on") || hasWord(p, "off")
+                || hasWord(p, "down") || hasWord(p, "stop") || hasWord(p, "start")
+                || hasWord(p, "close") || hasWord(p, "open");
+        if (hasDevice && hasVerb && hasStateWord) {
             return true;
         }
         boolean isQuestion = p.startsWith("is ") || p.startsWith("are ") || p.startsWith("what")
                 || p.startsWith("why") || p.startsWith("how") || p.contains("status") || p.contains("?");
-        return !isQuestion && hasDevice && (hasWord(p, "on") || hasWord(p, "off"));
+        boolean hasWhisperOff = hasWord(p, "of") && (p.startsWith("of ") || p.contains(" of the "));
+        return !isQuestion && hasDevice && (hasStateWord || hasWhisperOff);
     }
 
     private boolean isConfirmationReply(String p) {
@@ -250,8 +257,13 @@ public class DeviceAgent extends BaseAgent {
     }
 
     private String extractAction(String p) {
-        if (hasWord(p, "off") || p.contains("shut down")) return "OFF";
-        if (hasWord(p, "on") || p.contains("start")) return "ON";
+        if (hasWord(p, "off") || hasWord(p, "of") || p.contains("shut down")
+                || hasWord(p, "down") || hasWord(p, "stop") || hasWord(p, "close")) {
+            return "OFF";
+        }
+        if (hasWord(p, "on") || p.contains("start") || hasWord(p, "open")) {
+            return "ON";
+        }
         return "OFF";
     }
 
