@@ -150,6 +150,10 @@ public class KioskAuthController {
             return true;
         }
         String normOrigin = origin.trim().toLowerCase(Locale.ROOT);
+        if (normOrigin.startsWith("http://localhost:") || normOrigin.equals("http://localhost")
+                || normOrigin.startsWith("http://127.0.0.1:") || normOrigin.equals("http://127.0.0.1")) {
+            return true;
+        }
         for (String pattern : allowedOriginsCsv.split(",")) {
             String p = pattern.trim().toLowerCase(Locale.ROOT);
             if (p.isEmpty()) continue;
