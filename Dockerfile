@@ -34,5 +34,8 @@ EXPOSE 8080
 ENTRYPOINT ["java", \
   "-Djava.security.egd=file:/dev/./urandom", \
   "-XX:+UseContainerSupport", \
-  "-XX:MaxRAMPercentage=75.0", \
+  "-Xmx256m", \
+  "-XX:MaxMetaspaceSize=128m", \
+  "-Xss256k", \
+  "-XX:+UseSerialGC", \
   "-jar", "app.jar"]
