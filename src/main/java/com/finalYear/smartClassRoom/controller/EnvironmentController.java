@@ -334,6 +334,8 @@ public class EnvironmentController {
         body.put("mode", "CLASSROOM_MONITORING");
         body.put("occupancyState", automationEngine.getOccupancyStatus(classroomId));
         body.put("countdownSeconds", automationEngine.getVacancyCountdown(classroomId));
+        body.put("verificationActive", automationEngine.isVerificationActive(classroomId));
+        body.put("verificationWindowSeconds", 10);
         body.put("cameraConnected", cam != null && cam.cameraConnected());
         body.put("presenceStatus", cam != null ? cam.presenceStatus() : "CAMERA_UNAVAILABLE");
         body.put("humanPresent", cam != null && cam.humanPresent());

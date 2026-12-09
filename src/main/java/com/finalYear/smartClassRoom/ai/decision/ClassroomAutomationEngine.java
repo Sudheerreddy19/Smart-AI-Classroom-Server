@@ -135,6 +135,8 @@ public class ClassroomAutomationEngine {
         String lastEmptyRequestId = null;
         boolean lastMotionState = true;
         CameraPresenceResult lastCameraResult = CameraPresenceResult.unavailable();
+        volatile boolean verificationActive = false;
+        volatile Instant verificationExpiresAt = null;
 
         OccupancyTracker() {}
     }
@@ -245,6 +247,12 @@ public class ClassroomAutomationEngine {
     public CameraPresenceResult getLastCameraPresence(Long classroomId) {
         OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
         return tracker != null ? tracker.lastCameraResult : CameraPresenceResult.unavailable();
+    }
+
+    public boolean isVerificationActive(Long classroomId) {
+        OccupancyTracker tracker = occupancyTrackerMap.get(classroomId);
+        return tracker != null && tracker.verificationActive && tracker.verificationExpiresAt != null
+                && Instant.now(clock).isBefore(tracker.verificationExpiresAt);
     }
 
     public Instant getVacancyStarted(Long classroomId) {
@@ -454,6 +462,8 @@ public class ClassroomAutomationEngine {
                                 false
                         ));
                     } else {
+                        tracker.verificationActive = true;
+                        tracker.verificationExpiresAt = now.plusSeconds(10);
                         CameraPresenceResult cam = cameraPresenceProvider.checkPresence(classroomId);
                         tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
                         logCameraResultSummary(cam);

@@ -132,17 +132,21 @@ public class DeviceAgent extends BaseAgent {
                 String cmdId = result.get("commandId") != null
                         ? String.valueOf(result.get("commandId"))
                         : "cmd-" + System.currentTimeMillis();
-                LATEST_COMMANDS.put(cid, Map.of(
-                        "commandId", cmdId,
-                        "classroomId", cid,
-                        "originalSpeech", request.getPrompt() != null ? request.getPrompt() : "",
-                        "device", target,
-                        "action", action,
-                        "authorization", role != null ? role.name() : "KIOSK",
-                        "executionStatus", result.get("verificationStatus") != null
+                LATEST_COMMANDS.put(cid, Map.ofEntries(
+                        Map.entry("commandId", cmdId),
+                        Map.entry("classroomId", cid),
+                        Map.entry("originalSpeech", request.getPrompt() != null ? request.getPrompt() : ""),
+                        Map.entry("transcript", request.getPrompt() != null ? request.getPrompt() : ""),
+                        Map.entry("device", target),
+                        Map.entry("action", action),
+                        Map.entry("structuredAction", target + "_" + action),
+                        Map.entry("source", role != null ? "DASHBOARD" : "JARVIS"),
+                        Map.entry("reason", result.get("message") != null ? String.valueOf(result.get("message")) : ""),
+                        Map.entry("authorization", role != null ? role.name() : "KIOSK"),
+                        Map.entry("executionStatus", result.get("verificationStatus") != null
                                 ? String.valueOf(result.get("verificationStatus"))
-                                : "VERIFIED",
-                        "timestamp", java.time.Instant.now().toString()
+                                : "VERIFIED"),
+                        Map.entry("timestamp", java.time.Instant.now().toString())
                 ));
                 return AgentResponse.builder()
                         .answer((String) result.get("message"))
