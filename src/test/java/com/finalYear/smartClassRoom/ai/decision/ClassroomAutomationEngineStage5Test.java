@@ -138,6 +138,7 @@ class ClassroomAutomationEngineStage5Test {
                 false, false, false, false, 0.0, null, "CAMERA_UNAVAILABLE", null, 0, false, "offline"
         ));
 
+        engine.evaluateTelemetry(classroom, telemetry(true, false, 28.0, 2000));
         engine.evaluateTelemetry(classroom, telemetry(false, false, 28.0, 2000));
         assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
 
@@ -156,5 +157,22 @@ class ClassroomAutomationEngineStage5Test {
         // Gas emergency blocks automation
         var gasRes = engine.evaluateTelemetry(classroom, telemetry(true, true, 28.0, 2000));
         assertEquals("EMERGENCY_PROTECTION", gasRes.get(0).ruleName());
+    }
+
+    @Test
+    @DisplayName("Before first PIR motion devices stay OFF and countdown does not start; first PIR HIGH activates devices")
+    void testFirstMotionActivationBeforeAndAfter() {
+        EnvironmentData initialLow = telemetry(false, false, 28.0, 2000);
+        engine.evaluateTelemetry(classroom, initialLow);
+        assertEquals("OFF", initialLow.getFanStatus());
+        assertEquals("OFF", initialLow.getLightStatus());
+        assertFalse(engine.isVerificationActive(1L));
+        verify(cameraProvider, never()).checkPresence(1L);
+
+        EnvironmentData firstHigh = telemetry(true, false, 28.0, 500);
+        engine.evaluateTelemetry(classroom, firstHigh);
+        assertEquals("OCCUPIED", engine.getOccupancyStatus(1L));
+        assertEquals("ON", firstHigh.getFanStatus());
+        assertEquals("ON", firstHigh.getLightStatus());
     }
 }

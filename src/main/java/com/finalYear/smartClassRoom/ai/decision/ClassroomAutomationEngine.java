@@ -133,6 +133,7 @@ public class ClassroomAutomationEngine {
         int consecutiveEmptyObservations = 0;
         Instant lastEmptyObservationTimestamp = null;
         String lastEmptyRequestId = null;
+        boolean firstMotionDetected = false;
         boolean lastMotionState = true;
         CameraPresenceResult lastCameraResult = CameraPresenceResult.unavailable();
         volatile boolean verificationActive = false;
@@ -349,7 +350,10 @@ public class ClassroomAutomationEngine {
                 tracker.lastCameraResult = cam != null ? cam : CameraPresenceResult.unavailable();
                 logCameraResultSummary(cam);
             }
+            tracker.firstMotionDetected = true;
             tracker.lastMotionState = true;
+            tracker.verificationActive = false;
+            tracker.verificationExpiresAt = null;
             // Motion detected → classroom is OCCUPIED; reset any countdown
             if (tracker.state != OccupancyState.OCCUPIED) {
                 log.info("[VACANCY] Timer reset reason: PIR motion detected (was={}) | classroom={}",
@@ -378,6 +382,30 @@ public class ClassroomAutomationEngine {
                     false
             ));
 
+        } else if (!tracker.firstMotionDetected) {
+            tracker.lastMotionState = false;
+            tracker.verificationActive = false;
+            tracker.verificationExpiresAt = null;
+            tracker.vacancyStarted = null;
+
+            applyDeviceState(classroom, "FAN", "OFF",
+                    "Awaiting first PIR motion — fan remains OFF");
+            applyDeviceState(classroom, "LIGHT", "OFF",
+                    "Awaiting first PIR motion — light remains OFF");
+
+            results.add(new AutomationDecisionResult(
+                    "PIR_OCCUPANCY",
+                    "OCCUPANCY",
+                    "AWAITING_FIRST_MOTION",
+                    AutomationDecisionStatus.NO_ACTION_REQUIRED,
+                    previousOccState,
+                    "AWAITING_FIRST_MOTION",
+                    "Awaiting first PIR motion — devices OFF and 600s countdown not started.",
+                    snapshot,
+                    LocalDateTime.now(clock),
+                    false
+            ));
+            return results;
         } else {
             boolean wasHigh = tracker.lastMotionState;
             tracker.lastMotionState = false;
@@ -664,7 +692,10 @@ public class ClassroomAutomationEngine {
                     || "ACTIVE".equalsIgnoreCase(lastDb.getRoomState());
             if (lastDbMotion) {
                 tracker.state = OccupancyState.OCCUPIED;
+                tracker.firstMotionDetected = true;
                 tracker.lastMotionState = true;
+                tracker.verificationActive = false;
+                tracker.verificationExpiresAt = null;
                 return tracker;
             }
 
