@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
@@ -20,6 +21,7 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
     Page<AuditLog> findByActionContainingIgnoreCaseOrderByCreatedAtDesc(String action, Pageable pageable);
     List<AuditLog> findByCreatedAtBetweenOrderByCreatedAtDesc(LocalDateTime from, LocalDateTime to);
     Page<AuditLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
+    Optional<AuditLog> findTopByActionAndEntityTypeAndEntityIdOrderByCreatedAtDesc(String action, String entityType, Long entityId);
 
     // ── Used when permanently deleting a user ─────────────────────────────────
     @Modifying

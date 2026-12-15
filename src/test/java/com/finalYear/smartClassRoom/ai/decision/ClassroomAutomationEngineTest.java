@@ -447,8 +447,8 @@ public class ClassroomAutomationEngineTest {
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
         assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
 
-        // Second distinct fresh timestamp -> VACANT
-        Instant t70 = BASE.plusSeconds(70);
+        // Second distinct fresh timestamp (>= 30s later) -> VACANT
+        Instant t70 = BASE.plusSeconds(95);
         camTs.set(t70);
         engine.setClock(Clock.fixed(t70, UTC));
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t70));
@@ -514,8 +514,8 @@ public class ClassroomAutomationEngineTest {
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t638));
         assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
 
-        // Second distinct requestId & timestamp -> VACANT
-        Instant t640 = BASE.plusSeconds(640);
+        // Second distinct requestId & timestamp (>= 30s later) -> VACANT
+        Instant t640 = BASE.plusSeconds(665);
         engine.setCameraPresenceProvider(id -> {
             camCalls.incrementAndGet();
             return new ClassroomAutomationEngine.CameraPresenceResult(
@@ -569,8 +569,8 @@ public class ClassroomAutomationEngineTest {
         engine.evaluateTelemetry(classroom, makeData(28.0, 1000.0, false, t65));
         assertEquals("VACANCY_PENDING", engine.getOccupancyStatus(1L));
 
-        // Case A: Camera HUMAN_PRESENT during VACANCY_PENDING -> resets timer
-        Instant t68 = BASE.plusSeconds(68);
+        // Case A: Camera HUMAN_PRESENT during VACANCY_PENDING (>= 30s retry) -> resets timer
+        Instant t68 = BASE.plusSeconds(95);
         engine.setCameraPresenceProvider(id -> new ClassroomAutomationEngine.CameraPresenceResult(
                 true, true, false, false, 0.9, t68, "HUMAN_PRESENT", "h1", 1, true, null));
         engine.setClock(Clock.fixed(t68, UTC));
@@ -650,6 +650,12 @@ public class ClassroomAutomationEngineTest {
         ));
         engine.setClock(Clock.fixed(staleRestartNow, UTC));
         engine.evaluateTelemetry(classroom, makeData(27.0, 1000.0, false, staleRestartNow));
+        assertNull(engine.getVacancyStarted(1L));
+        assertNull(engine.getVacancyCountdown(1L));
+
+        // First PIR HIGH after stale restart activates, then PIR LOW starts fresh 600s countdown
+        engine.evaluateTelemetry(classroom, makeData(27.0, 1000.0, true, staleRestartNow.plusSeconds(1)));
+        engine.evaluateTelemetry(classroom, makeData(27.0, 1000.0, false, staleRestartNow.plusSeconds(2)));
         assertEquals("COUNTDOWN", engine.getOccupancyStatus(1L));
         assertEquals(600L, engine.getVacancyCountdown(1L));
     }

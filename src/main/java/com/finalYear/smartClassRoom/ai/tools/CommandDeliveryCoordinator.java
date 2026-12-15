@@ -147,6 +147,13 @@ public class CommandDeliveryCoordinator {
         return ack;
     }
 
+    public void clearForClassroom(Long classroomId) {
+        if (classroomId == null) return;
+        queuedCommands.remove(classroomId);
+        latestCommands.remove(classroomId);
+        log.info("Cleared queued/latest ESP32 commands for classroomId={} on fresh boot", classroomId);
+    }
+
     public void clearAll() {
         lastEsp32Seen.clear();
         latestCommands.clear();

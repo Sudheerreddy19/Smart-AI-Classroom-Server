@@ -165,7 +165,18 @@ public class EnvironmentController {
         Long classroomId = classroom.getId();
         if (commandDeliveryCoordinator != null) {
             commandDeliveryCoordinator.recordEsp32Heartbeat(classroomId);
-            if (req.acknowledgedCommandId() != null && !req.acknowledgedCommandId().isBlank()) {
+            if ("BOOT".equalsIgnoreCase(req.eventType()) && req.bootId() != null && !req.bootId().isBlank()) {
+            automationEngine.handleBootSession(classroom, req.bootId(), req.bootSeq(), req.bootGeneration());
+            commandDeliveryCoordinator.clearForClassroom(classroom.getId());
+        } else if (req.bootId() != null && !automationEngine.validateBootTelemetry(classroom.getId(), req.bootId(), req.bootSeq(), req.bootGeneration())) {
+            return ResponseEntity.status(409).body(new TelemetryIngestResponse(
+                    "STALE_BOOT_SESSION", classroom.getId(), "OFF", "OFF", false, false,
+                    "AWAITING_FIRST_MOTION", null, null, null, false,
+                    "Stale or out-of-order boot session rejected.", null, null, null, null, List.of()
+            ));
+        }
+
+        if (req.acknowledgedCommandId() != null && !req.acknowledgedCommandId().isBlank()) {
                 commandDeliveryCoordinator.recordAck(
                         classroomId,
                         req.acknowledgedCommandId(),
@@ -199,6 +210,17 @@ public class EnvironmentController {
         Map<String, Object> latestCommand = commandDeliveryCoordinator != null
                 ? commandDeliveryCoordinator.getCommandForEsp32(classroomId)
                 : DeviceAgent.getLatestCommand(classroomId);
+        if (latestCommand != null) {
+            latestCommand = new java.util.LinkedHashMap<>(latestCommand);
+            String activeBootId = automationEngine.getActiveBootId(classroomId);
+            Long activeBootGen = automationEngine.getActiveBootGeneration(classroomId);
+            if (activeBootId != null) {
+                latestCommand.putIfAbsent("bootId", activeBootId);
+            }
+            if (activeBootGen != null) {
+                latestCommand.putIfAbsent("bootGeneration", activeBootGen);
+            }
+        }
         if (latestCommand != null && deviceCommandRepository != null && latestCommand.get("commandId") != null) {
             String cmdIdStr = String.valueOf(latestCommand.get("commandId"));
             deviceCommandRepository.findByCommandId(cmdIdStr).ifPresent(cmd -> {
@@ -241,6 +263,13 @@ public class EnvironmentController {
     @PostMapping("/ack")
     public ResponseEntity<Map<String, Object>> acknowledgeCommand(@RequestBody Esp32AckRequest req) {
         Long classroomId = req.classroomId() != null ? req.classroomId() : 1L;
+        if ((req.bootId() != null || req.bootGeneration() != null)
+                && !automationEngine.validateBootSession(classroomId, req.bootId(), req.bootGeneration())) {
+            return ResponseEntity.status(409).body(Map.of(
+                    "status", "STALE_BOOT_SESSION",
+                    "message", "ACK rejected because bootId/bootGeneration does not match active ESP32 boot session."
+            ));
+        }
         boolean gpioOk = Boolean.TRUE.equals(req.gpioVerified());
         boolean gasEmergency = Boolean.TRUE.equals(req.gasEmergency());
 
@@ -414,7 +443,11 @@ public class EnvironmentController {
             Integer ldrRaw,         // Raw LDR ADC value
             Boolean motionDetected, // PIR sensor direct boolean
             String acknowledgedCommandId,
-            Boolean gpioVerified
+            Boolean gpioVerified,
+            String bootId,
+            Long bootSeq,
+            String eventType,
+            Long bootGeneration
     ) {}
 
     public record Esp32AckRequest(
@@ -426,7 +459,9 @@ public class EnvironmentController {
             String lightStatus,
             Boolean gpioVerified,
             Boolean gasEmergency,
-            String reason
+            String reason,
+            String bootId,
+            Long bootGeneration
     ) {}
 
     public record TelemetryIngestResponse(

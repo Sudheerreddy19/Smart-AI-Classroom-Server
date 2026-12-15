@@ -91,14 +91,7 @@ public class AIProviderStage2Test {
                 1,
                 500
         );
-        OllamaModelProvider ollama = new OllamaModelProvider(
-                "http://localhost:11434",
-                "llama3.2:3b",
-                5,
-                0.7
-        );
-
-        DelegatingAIProvider delegating = new DelegatingAIProvider("gemini", gemini, ollama);
+        DelegatingAIProvider delegating = new DelegatingAIProvider("gemini", gemini);
 
         assertEquals("Google Gemini", delegating.getProviderName());
         assertEquals("gemini-3.8-flash", delegating.getModelName());
@@ -119,9 +112,7 @@ public class AIProviderStage2Test {
     void testDelegatingAIProviderDefaultsToGroq() {
         GroqModelProvider groq = new GroqModelProvider("", "openai/gpt-oss-20b", 10, 0.7, 0, 500);
         GeminiModelProvider gemini = new GeminiModelProvider("dummy", "gemini-3.8-flash", 10, 0.7, 0, 500);
-        OllamaModelProvider ollama = new OllamaModelProvider("http://localhost:11434", "llama3.2:3b", 5, 0.7);
-
-        DelegatingAIProvider delegating = new DelegatingAIProvider("groq", groq, gemini, ollama);
+        DelegatingAIProvider delegating = new DelegatingAIProvider("groq", groq, gemini);
         assertEquals("Groq", delegating.getProviderName());
         assertEquals("openai/gpt-oss-20b", delegating.getModelName());
         assertEquals("AI service authentication error. API key is not configured.", delegating.generateResponse("System", "What is CPU?"));

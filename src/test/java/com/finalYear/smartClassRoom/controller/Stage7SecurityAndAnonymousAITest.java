@@ -53,6 +53,9 @@ public class Stage7SecurityAndAnonymousAITest {
     private AttendanceService attendanceService;
 
     @MockBean
+    private com.finalYear.smartClassRoom.websocket.FaceAgentSessionManager faceAgentSessionManager;
+
+    @MockBean
     private AIService aiService;
 
     @MockBean

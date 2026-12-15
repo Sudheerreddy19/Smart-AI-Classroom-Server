@@ -84,6 +84,7 @@ public class JarvisKioskAuthorizationTest {
     @MockBean private DeviceCommandRepository deviceCommandRepository;
     @MockBean private UserRepository userRepository;
     @MockBean private AttendanceService attendanceService;
+    @MockBean private com.finalYear.smartClassRoom.websocket.FaceAgentSessionManager faceAgentSessionManager;
     @MockBean private AIService aiService;
     @MockBean private AIModelProvider aiModelProvider;
     @MockBean private RateLimiterService rateLimiterService;

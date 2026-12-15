@@ -156,7 +156,15 @@ public class AIController {
             @PathVariable Long userId,
             @Valid @RequestBody AIQueryRequest request) {
 
-        String userKey = "user_" + userId;
+        Long authenticatedUserId = resolveCurrentUserId();
+        if (authenticatedUserId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        if (!authenticatedUserId.equals(userId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+
+        String userKey = "user_" + authenticatedUserId;
         if (!rateLimiterService.tryAcquire(userKey)) {
             throw new RuntimeException("Rate limit reached. Please wait a minute before making another query.");
         }

@@ -23,6 +23,33 @@ public class AuditLogService {
     private final AuditLogRepository auditLogRepository;
     private final UserRepository userRepository;
 
+    public void logSync(String action, String entityType, Long entityId, String details) {
+        try {
+            AuditLog entry = AuditLog.builder()
+                    .action(action)
+                    .entityType(entityType)
+                    .entityId(entityId)
+                    .details(details)
+                    .ipAddress(resolveIpAddress())
+                    .status(AuditLog.AuditStatus.SUCCESS)
+                    .build();
+            auditLogRepository.save(entry);
+        } catch (DataAccessException e) {
+            log.warn("Synchronous audit log failed for action {}: {}", action, e.getMessage());
+        }
+    }
+
+    public java.util.Optional<String> findLatestDetails(String action, String entityType, Long entityId) {
+        try {
+            return auditLogRepository
+                    .findTopByActionAndEntityTypeAndEntityIdOrderByCreatedAtDesc(action, entityType, entityId)
+                    .map(AuditLog::getDetails);
+        } catch (DataAccessException e) {
+            log.warn("Failed to query latest audit log for action {}: {}", action, e.getMessage());
+            return java.util.Optional.empty();
+        }
+    }
+
     /**
      * Log an action asynchronously (non-blocking).
      */

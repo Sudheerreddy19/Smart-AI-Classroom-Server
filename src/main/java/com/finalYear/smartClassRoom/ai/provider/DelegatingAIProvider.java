@@ -14,28 +14,24 @@ public class DelegatingAIProvider implements AIModelProvider {
     private final String configuredProvider;
     private final GroqModelProvider groqProvider;
     private final GeminiModelProvider geminiProvider;
-    private final OllamaModelProvider ollamaProvider;
 
     @Autowired
     public DelegatingAIProvider(
             @Value("${app.ai.provider:groq}") String configuredProvider,
             GroqModelProvider groqProvider,
-            GeminiModelProvider geminiProvider,
-            OllamaModelProvider ollamaProvider
+            GeminiModelProvider geminiProvider
     ) {
         this.configuredProvider = configuredProvider != null ? configuredProvider.trim() : "groq";
         this.groqProvider = groqProvider;
         this.geminiProvider = geminiProvider;
-        this.ollamaProvider = ollamaProvider;
         log.info("Initialized DelegatingAIProvider. Active default provider: {}", this.configuredProvider);
     }
 
     public DelegatingAIProvider(
             String configuredProvider,
-            GeminiModelProvider geminiProvider,
-            OllamaModelProvider ollamaProvider
+            GeminiModelProvider geminiProvider
     ) {
-        this(configuredProvider, null, geminiProvider, ollamaProvider);
+        this(configuredProvider, null, geminiProvider);
     }
 
     @Override
@@ -48,14 +44,6 @@ public class DelegatingAIProvider implements AIModelProvider {
      * Never silently substitutes Gemini or another cloud provider when Groq is configured.
      */
     public String generateResponseWithHistory(String systemPrompt, String userPrompt, java.util.List<java.util.Map<String, String>> history) {
-        if ("ollama".equalsIgnoreCase(configuredProvider)) {
-            String ollamaResponse = ollamaProvider.generateResponse(systemPrompt, userPrompt);
-            if (ollamaResponse != null && !ollamaResponse.isBlank()) {
-                return ollamaResponse;
-            }
-            return "AI service is currently unavailable. Please try again.";
-        }
-
         if ("gemini".equalsIgnoreCase(configuredProvider)) {
             return geminiProvider.generateResponseWithHistory(systemPrompt, userPrompt, history);
         }
@@ -69,21 +57,18 @@ public class DelegatingAIProvider implements AIModelProvider {
 
     @Override
     public String getProviderName() {
-        if ("ollama".equalsIgnoreCase(configuredProvider)) return "Ollama";
         if ("gemini".equalsIgnoreCase(configuredProvider)) return "Google Gemini";
         return groqProvider != null ? groqProvider.getProviderName() : "Groq";
     }
 
     @Override
     public String getModelName() {
-        if ("ollama".equalsIgnoreCase(configuredProvider)) return ollamaProvider.getModelName();
         if ("gemini".equalsIgnoreCase(configuredProvider)) return geminiProvider.getModelName();
         return groqProvider != null ? groqProvider.getModelName() : "openai/gpt-oss-20b";
     }
 
     @Override
     public boolean isAvailable() {
-        if ("ollama".equalsIgnoreCase(configuredProvider)) return ollamaProvider.isAvailable();
         if ("gemini".equalsIgnoreCase(configuredProvider)) return geminiProvider.isAvailable();
         return groqProvider != null && groqProvider.isAvailable();
     }

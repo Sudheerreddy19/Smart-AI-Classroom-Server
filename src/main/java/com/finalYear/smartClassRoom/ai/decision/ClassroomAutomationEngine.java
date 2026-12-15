@@ -219,6 +219,169 @@ public class ClassroomAutomationEngine {
         this.vacancyTimeoutSeconds = vacancyTimeoutSeconds;
     }
 
+    private final Map<Long, String> activeBootIds = new ConcurrentHashMap<>();
+    private final Map<Long, Long> activeBootGenerations = new ConcurrentHashMap<>();
+    private final Map<Long, Long> lastBootSeqs = new ConcurrentHashMap<>();
+
+    public synchronized boolean handleBootSession(Classroom classroom, String bootId, Long bootSeq) {
+        return handleBootSession(classroom, bootId, bootSeq, null);
+    }
+
+    /**
+     * Registers a fresh ESP32 boot session for a classroom, resetting all volatile
+     * automation state and forcing fan/light OFF until the first PIR HIGH event.
+     */
+    public synchronized boolean handleBootSession(Classroom classroom, String bootId, Long bootSeq, Long bootGeneration) {
+        if (classroom == null || classroom.getId() == null || bootId == null || bootId.isBlank()) {
+            return false;
+        }
+        Long classroomId = classroom.getId();
+        restoreBootSessionIfNeeded(classroomId);
+        Long currentGen = activeBootGenerations.get(classroomId);
+        if (bootGeneration != null && currentGen != null && bootGeneration < currentGen) {
+            log.warn("[BOOT] Rejected delayed BOOT from older generation for classroom={} bootId={} gen={} (activeGen={})",
+                    classroom.getRoomNumber(), bootId, bootGeneration, currentGen);
+            return false;
+        }
+        String existingBootId = activeBootIds.get(classroomId);
+        long seq = bootSeq != null ? bootSeq : 0L;
+        if (bootId.equals(existingBootId)) {
+            Long prevSeq = lastBootSeqs.get(classroomId);
+            if (prevSeq != null && seq <= prevSeq) {
+                log.info("[BOOT] Duplicate BOOT event ignored for classroom={} bootId={} seq={}",
+                        classroom.getRoomNumber(), bootId, seq);
+                return false;
+            }
+            lastBootSeqs.put(classroomId, seq);
+            return true;
+        }
+
+        activeBootIds.put(classroomId, bootId);
+        if (bootGeneration != null) {
+            activeBootGenerations.put(classroomId, bootGeneration);
+        }
+        lastBootSeqs.put(classroomId, seq);
+        auditLogService.logSync("ESP32_BOOT_SESSION", "Classroom", classroomId,
+                bootId + "|" + (bootGeneration != null ? bootGeneration : 0L));
+
+        OccupancyTracker tracker = new OccupancyTracker();
+        tracker.firstMotionDetected = false;
+        tracker.lastMotionState = false;
+        tracker.vacancyStarted = null;
+        tracker.consecutiveEmptyObservations = 0;
+        tracker.lastEmptyObservationTimestamp = null;
+        tracker.lastEmptyRequestId = null;
+        tracker.verificationActive = false;
+        tracker.verificationExpiresAt = null;
+        tracker.lastCameraRetryAt = null;
+        occupancyTrackerMap.put(classroomId, tracker);
+
+        applyDeviceState(classroom, "FAN", "OFF", "Fresh ESP32 boot session — fan initialized OFF");
+        applyDeviceState(classroom, "LIGHT", "OFF", "Fresh ESP32 boot session — light initialized OFF");
+        log.info("[BOOT] Registered fresh ESP32 boot session: classroom={} bootId={} seq={} state=AWAITING_FIRST_MOTION",
+                classroom.getRoomNumber(), bootId, seq);
+        return true;
+    }
+
+    public synchronized boolean validateBootTelemetry(Long classroomId, String bootId, Long bootSeq) {
+        return validateBootTelemetry(classroomId, bootId, bootSeq, null);
+    }
+
+    public synchronized boolean validateBootTelemetry(Long classroomId, String bootId, Long bootSeq, Long bootGeneration) {
+        if (classroomId == null) return false;
+        restoreBootSessionIfNeeded(classroomId);
+        Long currentGen = activeBootGenerations.get(classroomId);
+        if (bootGeneration != null && currentGen != null && bootGeneration < currentGen) {
+            log.warn("[BOOT] Rejected stale generation telemetry for classroomId={} bootId={} gen={} (activeGen={})",
+                    classroomId, bootId, bootGeneration, currentGen);
+            return false;
+        }
+        String activeBootId = activeBootIds.get(classroomId);
+        if (activeBootId == null) {
+            if (bootId != null && !bootId.isBlank()) {
+                activeBootIds.put(classroomId, bootId);
+                if (bootGeneration != null) {
+                    activeBootGenerations.put(classroomId, bootGeneration);
+                }
+                if (bootSeq != null) {
+                    lastBootSeqs.put(classroomId, bootSeq);
+                }
+            }
+            return true;
+        }
+        if (bootId == null || !activeBootId.equals(bootId)) {
+            log.warn("[BOOT] Rejected stale telemetry for classroomId={} bootId={} (active={})",
+                    classroomId, bootId, activeBootId);
+            return false;
+        }
+        if (bootSeq != null) {
+            Long prevSeq = lastBootSeqs.get(classroomId);
+            if (prevSeq != null && bootSeq <= prevSeq) {
+                log.warn("[BOOT] Rejected out-of-order/duplicate telemetry for classroomId={} bootId={} seq={} (last={})",
+                        classroomId, bootId, bootSeq, prevSeq);
+                return false;
+            }
+            lastBootSeqs.put(classroomId, bootSeq);
+        }
+        return true;
+    }
+
+    public synchronized boolean validateBootId(Long classroomId, String bootId) {
+        return validateBootSession(classroomId, bootId, null);
+    }
+
+    public synchronized boolean validateBootSession(Long classroomId, String bootId, Long bootGeneration) {
+        if (classroomId == null) return false;
+        restoreBootSessionIfNeeded(classroomId);
+        Long currentGen = activeBootGenerations.get(classroomId);
+        if (bootGeneration != null && currentGen != null && !bootGeneration.equals(currentGen)) {
+            log.warn("[BOOT] Rejected stale generation ACK for classroomId={} bootId={} gen={} (activeGen={})",
+                    classroomId, bootId, bootGeneration, currentGen);
+            return false;
+        }
+        String activeBootId = activeBootIds.get(classroomId);
+        if (activeBootId == null) return true;
+        boolean valid = bootId != null && activeBootId.equals(bootId);
+        if (!valid) {
+            log.warn("[BOOT] Rejected stale ACK for classroomId={} bootId={} (active={})",
+                    classroomId, bootId, activeBootId);
+        }
+        return valid;
+    }
+
+    public synchronized String getActiveBootId(Long classroomId) {
+        if (classroomId == null) return null;
+        restoreBootSessionIfNeeded(classroomId);
+        return activeBootIds.get(classroomId);
+    }
+
+    public synchronized Long getActiveBootGeneration(Long classroomId) {
+        if (classroomId == null) return null;
+        restoreBootSessionIfNeeded(classroomId);
+        return activeBootGenerations.get(classroomId);
+    }
+
+    private void restoreBootSessionIfNeeded(Long classroomId) {
+        if (classroomId == null || activeBootIds.containsKey(classroomId)) {
+            return;
+        }
+        auditLogService.findLatestDetails("ESP32_BOOT_SESSION", "Classroom", classroomId)
+                .ifPresent(details -> {
+                    int sep = details.indexOf('|');
+                    if (sep > 0) {
+                        String restoredBootId = details.substring(0, sep);
+                        activeBootIds.putIfAbsent(classroomId, restoredBootId);
+                        try {
+                            long restoredGen = Long.parseLong(details.substring(sep + 1));
+                            if (restoredGen > 0L) {
+                                activeBootGenerations.putIfAbsent(classroomId, restoredGen);
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                });
+    }
+
     // ── Public occupancy query methods (for dashboard / controller) ───────────
 
     /**
@@ -716,6 +879,7 @@ public class ClassroomAutomationEngine {
             }
 
             tracker.state = OccupancyState.COUNTDOWN;
+            tracker.firstMotionDetected = true;
             tracker.vacancyStarted = earliestLow;
             tracker.lastMotionState = false;
             log.info("[VACANCY] Reconstructed inactivity timer after startup for classroom {}: started={}, elapsed={}s",

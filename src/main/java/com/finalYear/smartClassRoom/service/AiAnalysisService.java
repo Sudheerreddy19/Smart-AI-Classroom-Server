@@ -2,19 +2,12 @@ package com.finalYear.smartClassRoom.service;
 
 import com.finalYear.smartClassRoom.entity.AiDecision;
 import com.finalYear.smartClassRoom.repository.AiDecisionRepository;
-import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.ollama.OllamaChatModel;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.model.chat.request.ChatRequest;
+import org.springframework.stereotype.Service;
 
 @Service
 @Slf4j
 public class AiAnalysisService {
-
-    @Autowired(required = false)
-    private OllamaChatModel ollamaModel;
 
     private final AiDecisionRepository aiDecisionRepository;
 
@@ -28,85 +21,17 @@ public class AiAnalysisService {
                               Integer airQuality,
                               Boolean motion) {
 
-        if (ollamaModel == null) {
-
-            log.debug("Ollama not available — using rule-based decision");
-
-            return saveDecision(
-                    temperature,
-                    humidity,
-                    light,
-                    airQuality,
-                    motion,
-                    motion ? "ON" : "OFF",
-                    light < 300 ? "ON" : "OFF",
-                    motion ? "ON" : "OFF",
-                    "Rule-based (Ollama unavailable)"
-            );
-        }
-
-        String prompt = """
-You are an AI Smart Classroom Controller.
-
-Sensor Values:
-Temperature=%s°C
-Humidity=%s%%
-Light=%s lux
-AirQuality=%s AQI
-Motion=%s
-
-Decide optimal device settings.
-
-Return ONLY in this format:
-
-Fan=ON/OFF
-Light=ON/OFF
-Projector=ON/OFF
-Reason=Short explanation
-""".formatted(
+        return saveDecision(
                 temperature,
                 humidity,
                 light,
                 airQuality,
-                motion
+                motion,
+                motion ? "ON" : "OFF",
+                light < 300 ? "ON" : "OFF",
+                motion ? "ON" : "OFF",
+                "Rule-based decision"
         );
-
-        try {
-
-            ChatRequest request = ChatRequest.builder()
-                    .messages(UserMessage.from(prompt))
-                    .build();
-
-            var response = ollamaModel.chat(request);
-            String aiResponse = response.aiMessage().text();
-
-            log.info("Ollama Response:\n{}", aiResponse);
-
-            return parseAndSave(
-                    aiResponse,
-                    temperature,
-                    humidity,
-                    light,
-                    airQuality,
-                    motion
-            );
-
-        } catch (Exception e) {
-
-            log.error("Ollama Error", e);
-
-            return saveDecision(
-                    temperature,
-                    humidity,
-                    light,
-                    airQuality,
-                    motion,
-                    "OFF",
-                    "OFF",
-                    "OFF",
-                    "AI unavailable"
-            );
-        }
     }
 
     private AiDecision parseAndSave(String response,
