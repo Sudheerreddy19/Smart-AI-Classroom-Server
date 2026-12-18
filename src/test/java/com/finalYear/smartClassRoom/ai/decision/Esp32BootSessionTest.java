@@ -118,4 +118,14 @@ class Esp32BootSessionTest {
         assertEquals("boot-gen6", engine.getActiveBootId(1L));
         assertEquals(6L, engine.getActiveBootGeneration(1L));
     }
+
+    @Test
+    void freshBootClearsPreviousSessionManualOverrides() {
+        assertTrue(engine.handleBootSession(classroom, "boot-gen7", 0L, 7L));
+        verify(overrideService, times(1)).clearAllOverridesForClassroom(classroom);
+
+        // Duplicate BOOT for same session must not clear overrides again
+        assertFalse(engine.handleBootSession(classroom, "boot-gen7", 0L, 7L));
+        verify(overrideService, times(1)).clearAllOverridesForClassroom(classroom);
+    }
 }

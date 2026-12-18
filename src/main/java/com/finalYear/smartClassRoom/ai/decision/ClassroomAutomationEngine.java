@@ -278,6 +278,7 @@ public class ClassroomAutomationEngine {
 
         applyDeviceState(classroom, "FAN", "OFF", "Fresh ESP32 boot session — fan initialized OFF");
         applyDeviceState(classroom, "LIGHT", "OFF", "Fresh ESP32 boot session — light initialized OFF");
+        deviceOverrideService.clearAllOverridesForClassroom(classroom);
         log.info("[BOOT] Registered fresh ESP32 boot session: classroom={} bootId={} seq={} state=AWAITING_FIRST_MOTION",
                 classroom.getRoomNumber(), bootId, seq);
         return true;
