@@ -113,7 +113,7 @@ app:
   automation:
     temperature-threshold: ${AUTOMATION_TEMP_THRESHOLD:24.0}
     light-threshold: ${AUTOMATION_LIGHT_THRESHOLD:1700.0}
-    vacancy-timeout-seconds: ${AUTOMATION_VACANCY_TIMEOUT_SECONDS:600}
+    vacancy-timeout-seconds: ${AUTOMATION_VACANCY_TIMEOUT_SECONDS:300}
     camera-retry-seconds: ${AUTOMATION_CAMERA_RETRY_SECONDS:30}
     camera-response-timeout-seconds: ${AUTOMATION_CAMERA_RESPONSE_TIMEOUT_SECONDS:5}
     empty-confirmation-count: ${AUTOMATION_EMPTY_CONFIRMATION_COUNT:2}

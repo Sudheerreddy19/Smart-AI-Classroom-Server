@@ -27,6 +27,7 @@ public class AttendanceScheduler {
     private final AttendanceService           attendanceService;
     private final TimetableRepository         timetableRepository;
     private final ClassroomRepository         classroomRepository;
+    private final com.finalYear.smartClassRoom.service.TimetableAttendanceSchedulingService schedulingService;
 
     /**
      * Runs every minute:
@@ -37,6 +38,8 @@ public class AttendanceScheduler {
      */
     @Scheduled(fixedRate = 60000) // Every minute
     public void monitorClassroomAttendance() {
+        schedulingService.evaluateAndTriggerDuePeriods();
+        if (true) return;
         LocalDate today = LocalDate.now();
         LocalTime now = LocalTime.now();
 

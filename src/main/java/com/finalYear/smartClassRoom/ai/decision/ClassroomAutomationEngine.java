@@ -205,7 +205,7 @@ public class ClassroomAutomationEngine {
             @Value("${app.automation.cooldown-seconds:0}") long cooldownSeconds,
             @Value("${app.automation.inactivity-seconds:60}") long inactivitySeconds,
             @Value("${app.automation.max-freshness-seconds:600}") long maxFreshnessSeconds,
-            @Value("${app.automation.vacancy-timeout-seconds:600}") long vacancyTimeoutSeconds) {
+            @Value("${app.automation.vacancy-timeout-seconds:300}") long vacancyTimeoutSeconds) {
         this.deviceRepository = deviceRepository;
         this.environmentDataRepository = environmentDataRepository;
         this.deviceCommandRepository = deviceCommandRepository;
@@ -564,7 +564,7 @@ public class ClassroomAutomationEngine {
                     AutomationDecisionStatus.NO_ACTION_REQUIRED,
                     previousOccState,
                     "AWAITING_FIRST_MOTION",
-                    "Awaiting first PIR motion — devices OFF and 600s countdown not started.",
+                    "Awaiting first PIR motion — devices OFF and 300s countdown not started.",
                     snapshot,
                     LocalDateTime.now(clock),
                     false

@@ -33,6 +33,9 @@ public class CommandDeliveryCoordinator {
     private final Map<Long, Map<String, Object>> queuedCommands = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<AckResult>> pendingAcks = new ConcurrentHashMap<>();
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.finalYear.smartClassRoom.service.TimetableAttendanceSchedulingService schedulingService;
+
     public void recordEsp32Heartbeat(Long classroomId) {
         if (classroomId != null) {
             lastEsp32Seen.put(classroomId, Instant.now());
@@ -57,6 +60,21 @@ public class CommandDeliveryCoordinator {
         pendingAcks.put(commandId, new CompletableFuture<>());
         latestCommands.put(classroomId, copy);
         queuedCommands.put(classroomId, copy);
+        if (schedulingService != null) {
+            try {
+                String source = String.valueOf(copy.getOrDefault("source", "COMMAND"));
+                String device = String.valueOf(copy.getOrDefault("device", ""));
+                String action = String.valueOf(copy.getOrDefault("action", ""));
+                schedulingService.skipActiveClassAttendanceForCommand(
+                        classroomId,
+                        source,
+                        java.time.LocalDateTime.now(com.finalYear.smartClassRoom.service.TimetableAttendanceSchedulingService.IST_ZONE),
+                        "Authorized command: " + device + " " + action
+                );
+            } catch (Exception e) {
+                log.warn("[AUTO-ATTENDANCE] Command-aware skip evaluation failed for classroomId={}: {}", classroomId, e.getMessage());
+            }
+        }
         log.info("Queued ESP32 command: classroomId={} commandId={} device={} action={}",
                 classroomId, commandId, copy.get("device"), copy.get("action"));
     }

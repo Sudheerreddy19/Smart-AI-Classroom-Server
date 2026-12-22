@@ -93,6 +93,21 @@ public class Timetable implements Serializable {
     private LocalTime endTime;
 
     @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "period_type", nullable = false, length = 20)
+    private PeriodType periodType = PeriodType.CLASS;
+
+    @Column(name = "effective_from")
+    private java.time.LocalDate effectiveFrom;
+
+    @Column(name = "effective_to")
+    private java.time.LocalDate effectiveTo;
+
+    @Builder.Default
+    @Column(name = "is_published", nullable = false)
+    private boolean published = true;
+
+    @Builder.Default
     @Column(name = "is_active", nullable = false)
     private boolean active = true;
 
@@ -111,5 +126,14 @@ public class Timetable implements Serializable {
         THURSDAY,
         FRIDAY,
         SATURDAY
+    }
+
+    public enum PeriodType {
+        CLASS,
+        SHORT_BREAK,
+        LUNCH_BREAK,
+        FREE_PERIOD,
+        HOLIDAY,
+        CANCELLED
     }
 }
